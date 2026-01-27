@@ -39,13 +39,15 @@ type TableRow = {
 
 const columns = [
   { key: "timeSheetDate", label: "TimeSheetDate", type: "text" as const },
+  { key: "clientName", label: "ClientName", type: "text" as const },
+  { key: "matterName", label: "MatterName", type: "text" as const },
   { key: "attorney", label: "Attorney", type: "text" as const },
-  { key: "comments", label: "Description", type: "text" as const },
   { key: "rating", label: "Rating", type: "number" as const },
   { key: "timeDuration", label: "TimeDuration", type: "number" as const },
-  { key: "total", label: "Total", type: "number" as const },
+  { key: "comments", label: "Comments", type: "text" as const },
   { key: "id", label: "ID", type: "number" as const },
-  { key: "saveDiscard", label: "Save / Discard", type: "action" as const },
+  { key: "actions", label: "Actions", type: "action" as const, exportable: false },
+  { key: "saveDiscard", label: "Save / Discard", type: "action" as const, exportable: false },
   { key: "billingStatus", label: "BillingStatus", type: "text" as const },
 ] as const;
 
@@ -112,7 +114,9 @@ function convertAmountToWords(amount: number): string {
   const dollars = parseInt(dollarsStr, 10);
   const cents = parseInt(centsStr, 10);
   const dollarWords = convertThousands(dollars);
-  return `U.S. Dollars ${dollarWords || "Zero"} & ${centsStr}/100.`;
+  // Ensure cents are always 2 digits (pad with 0 if needed)
+  const formattedCents = centsStr.padStart(2, "0");
+  return `U.S. Dollars ${dollarWords || "Zero"} & ${formattedCents}/100.`;
 }
 
 export default function ReportsPage() {
@@ -153,6 +157,7 @@ export default function ReportsPage() {
   const [editingRows, setEditingRows] = useState<Set<number>>(new Set());
   const [billingStatusChanges, setBillingStatusChanges] = useState<Record<number, string>>({});
   const [originalBillingStatuses, setOriginalBillingStatuses] = useState<Record<number, string>>({});
+  const [invoicePrinted, setInvoicePrinted] = useState(false);
 
   async function loadOptions() {
     try {
@@ -208,6 +213,8 @@ export default function ReportsPage() {
     try {
       setLoading(true);
       setError(null);
+      // Reset invoice printed state when loading new report
+      setInvoicePrinted(false);
 
       const params = new URLSearchParams();
       if (selectedAttorney) params.append("usersList", selectedAttorney);
@@ -288,6 +295,49 @@ export default function ReportsPage() {
     });
   }, [reportRows, billingStatusChanges]);
 
+  // Filtered rows for "View Invoices" tab - exclude rows where billing status is "Billed"
+  const filteredRowsForInvoices: TableRow[] = useMemo(() => {
+    return rows.filter((row) => {
+      const status = row.billingStatus || "";
+      const statusLower = status.toLowerCase();
+      // Exclude rows where status is "Billed" (but include "Not Billed" or "Unbilled")
+      return !(statusLower.includes("billed") && 
+               !statusLower.includes("not") && 
+               !statusLower.includes("un"));
+    });
+  }, [rows]);
+
+  // Recalculate invoice totals when filtered rows change and "View Invoices" tab is active
+  useEffect(() => {
+    if (showInvoices && activeTab === "view" && filteredRowsForInvoices.length > 0) {
+      const calculatedTotalDuration = filteredRowsForInvoices.reduce((sum, row) => sum + (row.timeDuration || 0), 0);
+      const calculatedTotalCost = filteredRowsForInvoices.reduce((sum, row) => sum + ((row.rating || 0) * (row.timeDuration || 0)), 0);
+      
+      setInvoiceTotalDuration(calculatedTotalDuration);
+      setInvoiceTotalCost(calculatedTotalCost);
+    }
+  }, [filteredRowsForInvoices, showInvoices, activeTab]);
+
+  // Helper function to check if billing status is "Billed"
+  const isBilled = (status: string): boolean => {
+    if (!status) return false;
+    const statusLower = status.toLowerCase().trim();
+    return statusLower.includes("billed") && 
+           !statusLower.includes("not") &&
+           !statusLower.includes("un");
+  };
+
+  // Check if all records are "Billed"
+  const allRecordsBilled = useMemo(() => {
+    if (reportRows.length === 0) return false;
+    return reportRows.every((row) => {
+      const status = billingStatusChanges[row.id] !== undefined 
+        ? billingStatusChanges[row.id] 
+        : row.billingStatus || "";
+      return isBilled(status);
+    });
+  }, [reportRows, billingStatusChanges]);
+
   const totalDuration = summary?.totalDuration || 0;
   const totalCost = summary?.totalAmount || 0;
 
@@ -355,20 +405,51 @@ export default function ReportsPage() {
       const leftMargin = 40;
       let currentY = 40;
 
-      // Add logo in top right - above title
+      // Add logo in top right - maintain aspect ratio
       const logoUrl =
         "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQT1HMG_DmBNIESLwXHdz6xlxrsge8z-PNXaw&s";
       try {
         const logoBase64 = await imageToBase64(logoUrl);
         if (logoBase64) {
-          const imageWidth = 80;
-          const imageHeight = 50;
-          const xPosition = pageWidth - imageWidth - leftMargin;
-          const logoY = currentY; // Logo at top
-          doc.addImage(logoBase64, "PNG", xPosition, logoY, imageWidth, imageHeight);
+          // Create an image element to get actual dimensions
+          const img = document.createElement("img");
+          img.src = logoBase64;
+          
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => {
+              // Calculate dimensions maintaining aspect ratio
+              const maxWidth = 100;
+              const maxHeight = 60;
+              let logoWidth = img.naturalWidth;
+              let logoHeight = img.naturalHeight;
+              
+              // Scale down if needed while maintaining aspect ratio
+              const widthRatio = maxWidth / logoWidth;
+              const heightRatio = maxHeight / logoHeight;
+              const ratio = Math.min(widthRatio, heightRatio, 1); // Don't scale up
+              
+              logoWidth = logoWidth * ratio;
+              logoHeight = logoHeight * ratio;
+              
+              const xPosition = pageWidth - logoWidth - leftMargin;
+              const logoY = currentY;
+              doc.addImage(logoBase64, "PNG", xPosition, logoY, logoWidth, logoHeight);
+              resolve();
+            };
+            img.onerror = reject;
+          });
         }
       } catch (error) {
         console.error("Error loading logo:", error);
+        // Fallback to fixed size if image loading fails
+        try {
+          const logoBase64 = await imageToBase64(logoUrl);
+          if (logoBase64) {
+            doc.addImage(logoBase64, "PNG", pageWidth - 100 - leftMargin, currentY, 100, 60);
+          }
+        } catch (fallbackError) {
+          console.error("Fallback logo loading also failed:", fallbackError);
+        }
       }
 
       // Title: "Note of Professional Charges" (centered, bold, with underline) - below logo
@@ -427,9 +508,10 @@ export default function ReportsPage() {
       doc.setFontSize(11);
       const headerHeight = 20;
       const col1Width = 350;
-      const col2Width = 150;
+      const col2Width = 200; // Increased width to accommodate "Amount in U.S. Dollars"
       const tableWidth = col1Width + col2Width;
       const tableStartX = (pageWidth - tableWidth) / 2;
+      const padding = 8;
 
       // Header row (light gray background)
       doc.setFillColor(230, 230, 230);
@@ -437,11 +519,19 @@ export default function ReportsPage() {
       doc.setDrawColor(0, 0, 0);
       doc.rect(tableStartX, currentY, tableWidth, headerHeight);
 
-      // Header text (centered)
-      const descHeaderX = tableStartX + col1Width / 2;
-      const amountHeaderX = tableStartX + col1Width + col2Width / 2;
-      doc.text("Description", descHeaderX, currentY + 14);
-      doc.text("Amount in U.S. Dollars", amountHeaderX, currentY + 14);
+      // Header text (centered within each column)
+      const descHeaderText = "Description";
+      const descHeaderWidth = doc.getTextWidth(descHeaderText);
+      const descHeaderX = tableStartX + (col1Width - descHeaderWidth) / 2;
+      doc.text(descHeaderText, descHeaderX, currentY + 14);
+      
+      // Split "Amount in U.S. Dollars" if needed to fit in column
+      const amountHeaderText = "Amount in U.S. Dollars";
+      const amountHeaderLines = doc.splitTextToSize(amountHeaderText, col2Width - padding * 2);
+      const amountHeaderWidth = doc.getTextWidth(amountHeaderLines[0]);
+      const amountHeaderX = tableStartX + col1Width + (col2Width - amountHeaderWidth) / 2;
+      const amountHeaderY = currentY + (amountHeaderLines.length === 1 ? 14 : 10);
+      doc.text(amountHeaderLines, amountHeaderX, amountHeaderY);
 
       // Draw vertical line
       doc.line(
@@ -463,13 +553,15 @@ export default function ReportsPage() {
         currentY + bodyHeight
       );
 
-      doc.text(
-        "Professional Charges (as per attached breakdown)",
-        tableStartX + 8,
-        currentY + 14
-      );
+      // Description text (left-aligned with padding)
+      const descText = "Professional Charges (as per attached breakdown)";
+      const descLines = doc.splitTextToSize(descText, col1Width - padding * 2);
+      doc.text(descLines, tableStartX + padding, currentY + 14);
+      
+      // Amount text (right-aligned within second column)
       const bodyAmountText = cost.toFixed(2);
-      const bodyAmountX = tableStartX + col1Width + col2Width - 8;
+      const bodyAmountWidth = doc.getTextWidth(bodyAmountText);
+      const bodyAmountX = tableStartX + col1Width + col2Width - padding - bodyAmountWidth;
       doc.text(bodyAmountText, bodyAmountX, currentY + 14);
 
       // Total row (darker gray background)
@@ -486,9 +578,10 @@ export default function ReportsPage() {
       );
 
       doc.setFont("Helvetica", "bold");
-      doc.text("Total", tableStartX + 8, currentY + 14);
+      doc.text("Total", tableStartX + padding, currentY + 14);
       const totalAmountText = cost.toFixed(2);
-      const totalAmountX = tableStartX + col1Width + col2Width - 8;
+      const totalAmountWidth = doc.getTextWidth(totalAmountText);
+      const totalAmountX = tableStartX + col1Width + col2Width - padding - totalAmountWidth;
       doc.text(totalAmountText, totalAmountX, currentY + 14);
 
       // Total Amount Due in Words
@@ -498,7 +591,9 @@ export default function ReportsPage() {
       const amountInWords = convertAmountToWords(cost);
       doc.text("Total Amount Due:", leftMargin, currentY);
       doc.setFont("Times New Roman", "normal");
-      doc.text(amountInWords, leftMargin + 150, currentY);
+      // Split long text to prevent overflow
+      const amountLines = doc.splitTextToSize(amountInWords, pageWidth - leftMargin - 150 - 40);
+      doc.text(amountLines, leftMargin + 150, currentY);
 
       // Method of Payment Section
       currentY += 40;
@@ -540,6 +635,7 @@ export default function ReportsPage() {
       ]);
 
       const lineSpacing = 18;
+      const maxTextWidth = pageWidth - leftMargin - 40; // Leave margin on right
       paymentText.forEach((line) => {
         if (currentY > pageHeight - 40) {
           doc.addPage();
@@ -548,7 +644,18 @@ export default function ReportsPage() {
 
         const isBold = boldLines.has(line.trim());
         doc.setFont("Times New Roman", isBold ? "bold" : "normal");
-        doc.text(line, leftMargin, currentY);
+        // Split long lines to prevent text cutoff
+        const textLines = doc.splitTextToSize(line, maxTextWidth);
+        textLines.forEach((textLine: string, index: number) => {
+          if (currentY > pageHeight - 40) {
+            doc.addPage();
+            currentY = 40;
+          }
+          doc.text(textLine, leftMargin, currentY);
+          if (index < textLines.length - 1) {
+            currentY += lineSpacing;
+          }
+        });
         currentY += lineSpacing;
       });
 
@@ -592,13 +699,36 @@ export default function ReportsPage() {
       await loadReport();
     }
     
-    // Calculate totals from reportRows
-    const calculatedTotalDuration = reportRows.reduce((sum, row) => sum + (row.timeDuration || 0), 0);
-    const calculatedTotalCost = reportRows.reduce((sum, row) => sum + ((row.rating || 0) * (row.timeDuration || 0)), 0);
+    // Filter out rows where billing status is "Billed" (but include "Not Billed" or "Unbilled")
+    const filteredReportRows = reportRows.filter((row) => {
+      const status = billingStatusChanges[row.id] !== undefined 
+        ? billingStatusChanges[row.id] 
+        : row.billingStatus || "";
+      const statusLower = status.toLowerCase();
+      // Exclude rows where status is "Billed" (but include "Not Billed" or "Unbilled")
+      return !(statusLower.includes("billed") && 
+               !statusLower.includes("not") && 
+               !statusLower.includes("un"));
+    });
+    
+    // Calculate totals from filtered reportRows (excluding "Billed" rows)
+    const calculatedTotalDuration = filteredReportRows.reduce((sum, row) => sum + (row.timeDuration || 0), 0);
+    const calculatedTotalCost = filteredReportRows.reduce((sum, row) => sum + ((row.rating || 0) * (row.timeDuration || 0)), 0);
     
     // Initialize invoice totals from calculated values or summary
     setInvoiceTotalDuration(calculatedTotalDuration || summary?.totalDuration || 0);
     setInvoiceTotalCost(calculatedTotalCost || summary?.totalAmount || 0);
+    
+    // Check if all filtered records are "Billed" and disable print button accordingly
+    const allBilled = filteredReportRows.length > 0 && filteredReportRows.every((row) => {
+      const status = billingStatusChanges[row.id] !== undefined 
+        ? billingStatusChanges[row.id] 
+        : row.billingStatus || "";
+      return status.toLowerCase().includes("billed") && 
+             !status.toLowerCase().includes("not") &&
+             !status.toLowerCase().includes("un");
+    });
+    setInvoicePrinted(allBilled);
     
     // Show invoices table and invoice section, hide all other tables
     await loadInvoices();
@@ -615,6 +745,23 @@ export default function ReportsPage() {
     }
 
     try {
+      // Filter out rows where billing status is "Billed" (but include "Not Billed" or "Unbilled")
+      const filteredReportRows = reportRows.filter((row) => {
+        const status = billingStatusChanges[row.id] !== undefined 
+          ? billingStatusChanges[row.id] 
+          : row.billingStatus || "";
+        const statusLower = status.toLowerCase();
+        // Exclude rows where status is "Billed" (but include "Not Billed" or "Unbilled")
+        return !(statusLower.includes("billed") && 
+                 !statusLower.includes("not") && 
+                 !statusLower.includes("un"));
+      });
+
+      if (filteredReportRows.length === 0) {
+        alert("No timesheets available to invoice (all are already billed)");
+        return;
+      }
+
       // Check for duplicate invoice
       const checkRes = await fetch("/api/reports", {
         method: "POST",
@@ -623,9 +770,9 @@ export default function ReportsPage() {
           type: "checkDuplicate",
           invoiceNumber: invoiceNumber.trim(),
           invoiceDate: new Date().toISOString(),
-          invoiceMatterId: reportRows[0]?.matterId || 0,
-          invoiceClientId: reportRows[0]?.clientId || 0,
-          timesheetIds: reportRows.map((r) => r.id),
+          invoiceMatterId: filteredReportRows[0]?.matterId || 0,
+          invoiceClientId: filteredReportRows[0]?.clientId || 0,
+          timesheetIds: filteredReportRows.map((r) => r.id),
         }),
       });
 
@@ -643,9 +790,9 @@ export default function ReportsPage() {
           type: "addInvoice",
           invoiceNumber: invoiceNumber.trim(),
           invoiceDate: new Date().toISOString(),
-          invoiceMatterId: reportRows[0]?.matterId || 0,
-          invoiceClientId: reportRows[0]?.clientId || 0,
-          timesheetIds: reportRows.map((r) => r.id),
+          invoiceMatterId: filteredReportRows[0]?.matterId || 0,
+          invoiceClientId: filteredReportRows[0]?.clientId || 0,
+          timesheetIds: filteredReportRows.map((r) => r.id),
           totalAmount: invoiceTotalCost,
         }),
       });
@@ -657,6 +804,127 @@ export default function ReportsPage() {
 
       // Generate PDF
       await generateInvoicePDF();
+
+      // After successful PDF generation, update all filtered records to "Billed" and "Close"
+      // Find "Billed" status - look for status that contains "billed" but not "not" or "un"
+      const billedStatus = billingStatuses.find(
+        (status) => {
+          const labelLower = status.label.toLowerCase().trim();
+          // Match "billed" but exclude "not billed", "unbilled", etc.
+          const hasBilled = labelLower.includes("billed");
+          const hasNot = labelLower.includes("not");
+          const hasUn = labelLower.includes("un");
+          return hasBilled && !hasNot && !hasUn;
+        }
+      ) || billingStatuses.find(
+        // Fallback: look for exact match "billed" (case insensitive)
+        (status) => status.label.toLowerCase().trim() === "billed"
+      );
+
+      const closeStatus = timeSheetStatuses.find(
+        (status) => status.label.toLowerCase().includes("close")
+      );
+
+      // Debug logging
+      console.log("Billing statuses available:", billingStatuses);
+      console.log("Found billed status:", billedStatus);
+      console.log("Found close status:", closeStatus);
+
+      if (!billedStatus) {
+        console.warn("Billed status not found, skipping billing status update");
+        console.warn("Available billing statuses:", billingStatuses.map(s => s.label));
+      } else if (!closeStatus) {
+        console.warn("Close status not found, skipping timesheet status update");
+        console.warn("Available timesheet statuses:", timeSheetStatuses.map(s => s.label));
+      } else {
+        // Update all filtered timesheet records to "Billed" and "Close"
+        const updatePromises = filteredReportRows.map(async (row) => {
+          try {
+            // Get the actual userId from the timesheet data
+            const timesheetRes = await fetch(`/api/timesheets/${row.id}`);
+            if (!timesheetRes.ok) {
+              throw new Error("Failed to fetch timesheet data");
+            }
+            const timesheetData = await timesheetRes.json();
+            const userId = timesheetData.timesheet?.userId || timesheetData.timesheet?.usersId;
+
+            if (!userId) {
+              console.warn(`User ID not found for timesheet ${row.id}`);
+              return;
+            }
+
+            // Update timesheet billing status to "Billed" and timesheet status to "Close"
+            const billingStatusIdValue = Number(billedStatus.value);
+            const timeSheetStatusIdValue = Number(closeStatus.value);
+
+            if (!billingStatusIdValue || isNaN(billingStatusIdValue)) {
+              throw new Error(`Invalid billing status ID: ${billedStatus.value}`);
+            }
+            if (!timeSheetStatusIdValue || isNaN(timeSheetStatusIdValue)) {
+              throw new Error(`Invalid timesheet status ID: ${closeStatus.value}`);
+            }
+
+            const updateBody = {
+              date: row.timeSheetDate instanceof Date 
+                ? row.timeSheetDate.toISOString().slice(0, 16)
+                : new Date(row.timeSheetDate).toISOString().slice(0, 16),
+              userId: userId,
+              clientId: row.clientId,
+              matterId: row.matterId,
+              activityId: row.activityId || 1,
+              timeDuration: row.timeDuration,
+              hours: row.timeSheetHours,
+              cost: row.timeSheetCost,
+              timeSheetStatusId: timeSheetStatusIdValue,
+              comments: row.comments,
+              active: row.timeSheetIsActive,
+              billingStatusId: billingStatusIdValue,
+            };
+
+            console.log(`Updating timesheet ${row.id}:`, {
+              billingStatusId: billingStatusIdValue,
+              billingStatusLabel: billedStatus.label,
+              timeSheetStatusId: timeSheetStatusIdValue,
+              timeSheetStatusLabel: closeStatus.label,
+              updateBody
+            });
+
+            const res = await fetch(`/api/timesheets/${row.id}`, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(updateBody),
+            });
+
+            if (!res.ok) {
+              const errorData = await res.json();
+              console.error(`Failed to update timesheet ${row.id}:`, errorData);
+              throw new Error(errorData?.error || "Failed to update billing status and timesheet status");
+            }
+
+            console.log(`Successfully updated timesheet ${row.id}`);
+          } catch (error: any) {
+            console.error(`Error updating billing status and timesheet status for timesheet ${row.id}:`, error);
+            // Continue with other updates even if one fails
+          }
+        });
+
+        await Promise.all(updatePromises);
+        
+        // Clear billing status changes since we've updated the database
+        setBillingStatusChanges({});
+        setOriginalBillingStatuses({});
+        setEditingRows(new Set());
+        
+        // Reload report data to reflect updated billing statuses and timesheet statuses
+        // This will automatically refresh both "Breakdown of Professional Charges" and "View Invoices" tables
+        await loadReport();
+        
+        // Note: Invoice totals will be automatically recalculated by the useEffect hook
+        // that watches filteredRowsForInvoices when "View Invoices" tab is active
+      }
+
+      // Disable print button after successful generation
+      setInvoicePrinted(true);
     } catch (error: any) {
       console.error("Error handling print invoice:", error);
       alert(`Error: ${error?.message || "Unknown error"}`);
@@ -714,22 +982,59 @@ export default function ReportsPage() {
       const leftMargin = 40;
       let currentY = 40;
 
-      // Add logo in top left
+      // Add logo in top left - maintain aspect ratio
       const logoUrl =
         "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQT1HMG_DmBNIESLwXHdz6xlxrsge8z-PNXaw&s";
+      let logoHeight = 80; // Default height for fallback
       try {
         const logoBase64 = await imageToBase64(logoUrl);
         if (logoBase64) {
-          doc.addImage(logoBase64, "PNG", leftMargin, currentY, 80, 50);
+          // Create an image element to get actual dimensions
+          const img = document.createElement("img");
+          img.src = logoBase64;
+          
+          await new Promise<void>((resolve, reject) => {
+            img.onload = () => {
+              // Calculate dimensions maintaining aspect ratio - increased size
+              const maxWidth = 120;
+              const maxHeight = 80;
+              let logoWidth = img.naturalWidth;
+              let calculatedLogoHeight = img.naturalHeight;
+              
+              // Scale down if needed while maintaining aspect ratio
+              const widthRatio = maxWidth / logoWidth;
+              const heightRatio = maxHeight / calculatedLogoHeight;
+              const ratio = Math.min(widthRatio, heightRatio, 1); // Don't scale up
+              
+              logoWidth = logoWidth * ratio;
+              calculatedLogoHeight = calculatedLogoHeight * ratio;
+              logoHeight = calculatedLogoHeight; // Store for title positioning
+              
+              doc.addImage(logoBase64, "PNG", leftMargin, currentY, logoWidth, calculatedLogoHeight);
+              resolve();
+            };
+            img.onerror = reject;
+          });
         }
       } catch (error) {
         console.error("Error loading logo:", error);
+        // Fallback to fixed size if image loading fails - increased size
+        try {
+          const logoBase64 = await imageToBase64(logoUrl);
+          if (logoBase64) {
+            doc.addImage(logoBase64, "PNG", leftMargin, currentY, 120, 80);
+            logoHeight = 80;
+          }
+        } catch (fallbackError) {
+          console.error("Fallback logo loading also failed:", fallbackError);
+        }
       }
 
       // Title: "Breakdown of Professional Charges" (centered, bold, with underline)
-      currentY = 80;
+      // Position title two rows below logo (logo ends at currentY + logoHeight, add ~50pt for two rows)
+      currentY = currentY + logoHeight + 50;
       doc.setFontSize(11);
-      doc.setFont("Helvetica", "bold");
+      doc.setFont("Times", "bold");
       const title = "Breakdown of Professional Charges";
       const titleWidth = doc.getTextWidth(title);
       const titleX = (pageWidth - titleWidth) / 2;
@@ -738,52 +1043,85 @@ export default function ReportsPage() {
       doc.setLineWidth(0.5);
       doc.line(titleX, currentY + 3, titleX + titleWidth, currentY + 3);
 
-      // Client Info (Titles bold, values normal)
-      currentY = 120;
-      doc.setFontSize(11);
-      doc.setFont("Helvetica", "bold");
-      doc.text("Client :", leftMargin, currentY);
-      doc.setFont("Helvetica", "normal");
-      doc.text(
-        `${reportRows[0]?.clientName || "-"}`,
-        leftMargin + 110,
-        currentY
-      );
-
-      currentY = 140;
-      doc.setFont("Helvetica", "bold");
-      doc.text("Matter :", leftMargin, currentY);
-      doc.setFont("Helvetica", "normal");
-      doc.text(
-        `${reportRows[0]?.matterName || "-"}`,
-        leftMargin + 110,
-        currentY
-      );
-
-      currentY = 160;
-      doc.setFont("Helvetica", "bold");
-      doc.text("Matter No. :", leftMargin, currentY);
-      doc.setFont("Helvetica", "normal");
-      doc.text(
-        `${reportRows[0]?.matterCode || "-"}`,
-        leftMargin + 110,
-        currentY
-      );
-
-      // Table headers
-      currentY = 190;
+      // Calculate table width first to center both labels and table
       const headers = ["Date", "Description", "Lawyer", "Rate in $", "Hours", "Total"];
-      const colWidths = [80, 180, 110, 70, 50, 70];
+      // Reduced widths for Description (180->120) and Lawyer (110->80) columns
+      const colWidths = [80, 120, 80, 70, 50, 70];
       const padding = 8;
       const totalWidth = colWidths.reduce((a, b) => a + b, 0);
+      // Center table horizontally
       const startX = (pageWidth - totalWidth) / 2;
 
-      // Draw header row
-      doc.setFont("Helvetica", "bold");
-      doc.setFontSize(11);
+      // Client Info (Titles bold, values normal) - positioned below title with spacing, centered
+      currentY = currentY + 40; // Space after title (increased by 10pt for extra line)
+      doc.setFontSize(10); // Reduced font size
+      
+      // Calculate the longest line width to center all labels
+      doc.setFont("Times", "bold");
+      const clientLabelWidth = doc.getTextWidth("Client :");
+      const matterLabelWidth = doc.getTextWidth("Matter :");
+      const matterNoLabelWidth = doc.getTextWidth("Matter No. :");
+      const maxLabelWidth = Math.max(clientLabelWidth, matterLabelWidth, matterNoLabelWidth);
+      
+      // Calculate text positions to align with table (centered)
+      const labelStartX = startX; // Align labels with table start
+      const valueOffset = maxLabelWidth + 20; // Space between label and value
+      
+      doc.setFont("Times", "bold");
+      doc.text("Client :", labelStartX, currentY);
+      doc.setFont("Times", "normal");
+      doc.text(
+        `${reportRows[0]?.clientName || "-"}`,
+        labelStartX + valueOffset,
+        currentY
+      );
+
+      currentY = currentY + 15; // Next line - reduced spacing
+      doc.setFont("Times", "bold");
+      doc.text("Matter :", labelStartX, currentY);
+      doc.setFont("Times", "normal");
+      doc.text(
+        `${reportRows[0]?.matterName || "-"}`,
+        labelStartX + valueOffset,
+        currentY
+      );
+
+      currentY = currentY + 15; // Next line - reduced spacing
+      doc.setFont("Times", "bold");
+      doc.text("Matter No. :", labelStartX, currentY);
+      doc.setFont("Times", "normal");
+      doc.text(
+        `${reportRows[0]?.matterCode || "-"}`,
+        labelStartX + valueOffset,
+        currentY
+      );
+
+      // Table headers - positioned below client info with spacing, centered
+      currentY = currentY + 30; // Space after client info
+
+      // Draw header row with thick borders
+      doc.setFont("Times", "bold");
+      doc.setFontSize(10); // Reduced font size
+      const headerRowHeight = 20;
+      
+      // Draw outer border for header row (thick)
+      doc.setDrawColor(0, 0, 0); // Black
+      doc.setLineWidth(2); // Thick outer border
+      doc.rect(startX, currentY, totalWidth, headerRowHeight);
+      
+      // Draw internal borders between columns (thin)
+      doc.setLineWidth(1); // Thin internal borders
       let x = startX;
       headers.forEach((h, i) => {
-        doc.rect(x, currentY, colWidths[i], 20);
+        if (i > 0) {
+          doc.line(x, currentY, x, currentY + headerRowHeight);
+        }
+        x += colWidths[i];
+      });
+      
+      // Draw header text
+      x = startX;
+      headers.forEach((h, i) => {
         const headerLines = doc.splitTextToSize(h, colWidths[i] - padding * 2);
         doc.text(headerLines, x + padding, currentY + 14);
         x += colWidths[i];
@@ -791,12 +1129,16 @@ export default function ReportsPage() {
 
       // Table rows
       currentY += 20;
-      doc.setFont("Helvetica", "normal");
-      doc.setFontSize(11);
+      doc.setFont("Times", "normal");
+      doc.setFontSize(10); // Reduced font size
+
+      // Calculate total cost and total duration as sum of all row values
+      let calculatedTotalCost = 0;
+      let calculatedTotalDuration = 0;
 
       for (let row of reportRows) {
         // Check if we need a new page
-        if (currentY > pageHeight - 60) {
+        if (currentY > pageHeight - 80) {
           doc.addPage();
           currentY = 40;
         }
@@ -806,11 +1148,16 @@ export default function ReportsPage() {
           : "";
         const desc = row.comments || "";
         const lawyer = row.displayName || "";
-        const rate = (row.hourlyRating || row.costPerTimeUnit || 0).toFixed(2);
-        const hours = (row.timeDuration || 0).toFixed(1);
-        const cost = (row.timeSheetCost || row.dailyRating || 0).toFixed(2);
+        const rate = (row.hourlyRating || row.rating || row.costPerTimeUnit || 0);
+        const hours = (row.timeDuration || 0);
+        // Calculate total as rate * hours
+        const cost = (rate * hours).toFixed(2);
+        
+        // Add to calculated totals
+        calculatedTotalCost += rate * hours;
+        calculatedTotalDuration += hours;
 
-        const rowData = [date, desc, lawyer, rate, hours, cost];
+        const rowData = [date, desc, lawyer, rate.toFixed(2), hours.toFixed(1), cost];
 
         // Calculate height for wrapped text
         const lineHeights = rowData.map((cell, i) => {
@@ -830,40 +1177,64 @@ export default function ReportsPage() {
             colWidths[i] - padding * 2
           );
           doc.rect(x, currentY, colWidths[i], rowHeight);
-          doc.text(lines, x + padding, currentY + 12);
+          // Print each line separately to ensure proper multi-line wrapping
+          lines.forEach((line: string, lineIndex: number) => {
+            doc.text(line, x + padding, currentY + 12 + (lineIndex * 12));
+          });
           x += colWidths[i];
         });
 
         currentY += rowHeight;
       }
 
-      // Total row
+      // Total row - positioned at bottom right of table
       if (currentY > pageHeight - 60) {
         doc.addPage();
         currentY = 40;
       }
 
-      doc.setFont("Helvetica", "bold");
-      const totalRowHeight = 20;
-      const totalLabelWidth = colWidths.slice(0, 4).reduce((a, b) => a + b, 0);
+      doc.setFont("Times", "bold");
+      const totalRowHeight = 25;
+      
+      // Calculate positions for merged left cells, Hours and Total columns
+      const mergedLeftWidth = colWidths.slice(0, 4).reduce((a, b) => a + b, 0); // Merge first 4 columns
+      const hoursColStartX = startX + mergedLeftWidth;
+      const totalColStartX = hoursColStartX + colWidths[4];
 
-      // Label cell (merged first 4 columns)
-      doc.rect(startX, currentY, totalLabelWidth, totalRowHeight);
-      doc.text("Total", startX + padding, currentY + 14);
+      // Draw total row with light grey background - only for Hours and Total columns
+      doc.setFillColor(229, 229, 229); // Light grey #e5e5e5
+      // Fill only Hours and Total columns (left merged cells stay white/empty - no borders)
+      doc.rect(hoursColStartX, currentY, colWidths[4], totalRowHeight, "F");
+      doc.rect(totalColStartX, currentY, colWidths[5], totalRowHeight, "F");
 
-      // Total hours cell
-      let xHours = startX + totalLabelWidth;
-      doc.rect(xHours, currentY, colWidths[4], totalRowHeight);
-      doc.text(totalDuration.toFixed(1).toString(), xHours + padding, currentY + 14);
+      // Draw borders for Hours and Total columns - "Total" cell (Hours column) has borders on all sides
+      doc.setDrawColor(0, 0, 0); // Black
+      doc.setLineWidth(2); // Thick outer border
+      
+      // Calculate width for Hours + Total columns only
+      const hoursAndTotalWidth = colWidths[4] + colWidths[5];
+      
+      // Draw borders for "Total" cell (Hours column) - all four sides
+      // Left border for Hours column (Total cell)
+      doc.line(hoursColStartX, currentY, hoursColStartX, currentY + totalRowHeight);
+      // Top border
+      doc.line(hoursColStartX, currentY, hoursColStartX + hoursAndTotalWidth, currentY);
+      // Right border (for Total value column)
+      doc.line(hoursColStartX + hoursAndTotalWidth, currentY, hoursColStartX + hoursAndTotalWidth, currentY + totalRowHeight);
+      // Bottom border
+      doc.line(hoursColStartX, currentY + totalRowHeight, hoursColStartX + hoursAndTotalWidth, currentY + totalRowHeight);
+      
+      // Draw internal border between Hours and Total columns
+      doc.setLineWidth(1); // Thin internal border
+      doc.line(totalColStartX, currentY, totalColStartX, currentY + totalRowHeight);
 
-      // Total cost cell
-      let xTotal = xHours + colWidths[4];
-      doc.rect(xTotal, currentY, colWidths[5], totalRowHeight);
-      doc.text(
-        totalCost.toLocaleString("en-US", { minimumFractionDigits: 2 }),
-        xTotal + padding,
-        currentY + 14
-      );
+      // "Total" label in Hours column (left-aligned)
+      doc.setTextColor(0, 0, 0); // Black text
+      doc.text("Total", hoursColStartX + padding, currentY + 16);
+
+      // Total value in Total column (right-aligned)
+      const totalText = calculatedTotalCost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      doc.text(totalText, totalColStartX + colWidths[5] - padding, currentY + 16, { align: "right" });
 
       // Save PDF
       doc.save("Breakdown_of_Professional_Charges.pdf");
@@ -1176,6 +1547,13 @@ export default function ReportsPage() {
             rows={rows}
             pageSize={10}
             renderCell={({ row, column }) => {
+              // Get the current billing status for this row
+              const originalStatus = originalBillingStatuses[row.id] || reportRows.find(r => r.id === row.id)?.billingStatus || "";
+              const currentStatus = billingStatusChanges[row.id] !== undefined 
+                ? billingStatusChanges[row.id] 
+                : originalStatus;
+              const isBilledStatus = isBilled(currentStatus);
+
               if (column.key === "actions") {
                 return (
                   <button
@@ -1183,18 +1561,19 @@ export default function ReportsPage() {
                     onClick={() => {
                       router.push(`/main/timesheet/${row.id}`);
                     }}
-                    className="rounded bg-red-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-800"
+                    disabled={isBilledStatus}
+                    className={`rounded px-3 py-1.5 text-xs font-medium ${
+                      isBilledStatus
+                        ? "bg-zinc-300 text-zinc-500 cursor-not-allowed"
+                        : "bg-red-900 text-white hover:bg-red-800"
+                    }`}
+                    title={isBilledStatus ? "Cannot edit timesheet with Billed status" : ""}
                   >
                     Edit Time Sheet
                   </button>
                 );
               }
               if (column.key === "billingStatus") {
-                const originalStatus = originalBillingStatuses[row.id] || reportRows.find(r => r.id === row.id)?.billingStatus || "";
-                const currentStatus = billingStatusChanges[row.id] !== undefined 
-                  ? billingStatusChanges[row.id] 
-                  : originalStatus;
-
                 return (
                   <select
                     value={currentStatus}
@@ -1218,7 +1597,13 @@ export default function ReportsPage() {
                         return next;
                       });
                     }}
-                    className="w-full rounded border border-zinc-300 px-2 py-1 text-xs focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
+                    disabled={isBilledStatus}
+                    className={`w-full rounded border px-2 py-1 text-xs ${
+                      isBilledStatus
+                        ? "border-zinc-300 bg-zinc-100 text-zinc-500 cursor-not-allowed"
+                        : "border-zinc-300 focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
+                    }`}
+                    title={isBilledStatus ? "Cannot change billing status when already Billed" : ""}
                   >
                     <option value="">Select status</option>
                     {billingStatuses.map((status) => (
@@ -1231,7 +1616,7 @@ export default function ReportsPage() {
               }
               if (column.key === "saveDiscard") {
                 const hasChanges = editingRows.has(row.id);
-                const isDisabled = !hasChanges;
+                const isDisabled = !hasChanges || isBilledStatus;
 
                 return (
                   <div className="flex gap-2">
@@ -1317,6 +1702,7 @@ export default function ReportsPage() {
                         }
                       }}
                       disabled={isDisabled}
+                      title={isBilledStatus ? "Cannot save changes when billing status is Billed" : (isDisabled ? "No changes to save" : "")}
                       className={`rounded border border-zinc-300 px-3 py-1.5 text-xs font-medium ${
                         isDisabled
                           ? "bg-zinc-50 text-zinc-400 cursor-not-allowed"
@@ -1341,6 +1727,7 @@ export default function ReportsPage() {
                         });
                       }}
                       disabled={isDisabled}
+                      title={isBilledStatus ? "Cannot discard changes when billing status is Billed" : (isDisabled ? "No changes to discard" : "")}
                       className={`rounded border border-zinc-300 px-3 py-1.5 text-xs font-medium ${
                         isDisabled
                           ? "bg-zinc-50 text-zinc-400 cursor-not-allowed"
@@ -1358,188 +1745,9 @@ export default function ReportsPage() {
         </section>
       )}
 
-      {/* Invoice Section - Only shown when "View Invoices" is clicked */}
+      {/* Invoices Table Section - Shown when "View Invoices" is clicked, above Invoice layout */}
       {showInvoices && reportRows.length > 0 && (
-        <section className="bg-white p-8" style={{ fontFamily: 'Helvetica, Arial, sans-serif', width: '210mm', minHeight: '297mm', margin: '0 auto', padding: '20mm' }}>
-          {/* Header with Logo and Title */}
-          <div className="relative mb-8" style={{ minHeight: '100px' }}>
-            {/* Logo in top right - above title */}
-            <div className="absolute top-0 right-0" style={{ zIndex: 10 }}>
-              <img
-                src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQT1HMG_DmBNIESLwXHdz6xlxrsge8z-PNXaw&s"
-                alt="Firm logo"
-                style={{ height: '50px', width: 'auto' }}
-              />
-            </div>
-            
-            {/* Title centered with underline - below logo */}
-            <div className="text-center" style={{ marginTop: '60px' }}>
-              <h2 className="font-bold text-zinc-900 mb-1" style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif', fontWeight: 'bold' }}>
-                Note of Professional Charges
-              </h2>
-              <div className="border-b border-zinc-900 mx-auto" style={{ width: '280px', marginTop: '3px' }}></div>
-            </div>
-          </div>
-
-          {/* Client Details Section - Left aligned, single column */}
-          <div className="mb-6" style={{ fontFamily: 'Helvetica, Arial, sans-serif', fontSize: '11pt' }}>
-            <div className="space-y-3">
-              <div className="flex items-start">
-                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>Client:</span>
-                <span className="text-zinc-900">{clientNames}</span>
-              </div>
-              <div className="flex items-start">
-                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>File No.:</span>
-                <input
-                  type="text"
-                  className="flex-1 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-0"
-                  value={fileNumber}
-                  onChange={(e) => setFileNumber(e.target.value)}
-                  placeholder={matterCode}
-                  style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
-                />
-              </div>
-              <div className="flex items-start">
-                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>Invoice No.:</span>
-                <input
-                  type="text"
-                  className="flex-1 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-0"
-                  value={invoiceNumber}
-                  onChange={(e) => setInvoiceNumber(e.target.value)}
-                  placeholder="Enter invoice number"
-                  style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
-                />
-              </div>
-              <div className="flex items-start">
-                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>Re:</span>
-                <input
-                  type="text"
-                  className="flex-1 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-0"
-                  value={reField}
-                  onChange={(e) => setReField(e.target.value)}
-                  placeholder={matterName}
-                  style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
-                />
-              </div>
-              <div className="flex items-start">
-                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>Date:</span>
-                <span className="text-zinc-900" style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}>{new Date().toLocaleDateString("en-GB")}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Total Durations and Total Cost - Above table */}
-          <div className="mb-4" style={{ fontFamily: 'Helvetica, Arial, sans-serif', fontSize: '11pt' }}>
-            <div className="flex items-center gap-6">
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-zinc-900">Total Durations:</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  className="w-24 rounded border border-zinc-300 px-2 py-1 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-1 focus:ring-zinc-900"
-                  value={invoiceTotalDuration}
-                  onChange={(e) => setInvoiceTotalDuration(parseFloat(e.target.value) || 0)}
-                  style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold text-zinc-900">Total Cost:</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  className="w-32 rounded border border-zinc-300 px-2 py-1 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-1 focus:ring-zinc-900"
-                  value={invoiceTotalCost}
-                  onChange={(e) => setInvoiceTotalCost(parseFloat(e.target.value) || 0)}
-                  style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Charges Summary Table */}
-          <div className="mb-6">
-            <table className="w-full border-collapse" style={{ fontFamily: 'Helvetica, Arial, sans-serif', fontSize: '11pt', border: '1px solid #000' }}>
-              <thead>
-                <tr style={{ backgroundColor: '#e5e5e5' }}>
-                  <th className="px-4 py-2 text-left font-bold text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
-                    Description
-                  </th>
-                  <th className="px-4 py-2 text-right font-bold text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
-                    Amount in U.S. Dollars
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td className="px-4 py-2 text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
-                    Professional Charges (as per attached breakdown)
-                  </td>
-                  <td className="px-4 py-2 text-right text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
-                    {invoiceTotalCost.toFixed(2)}
-                  </td>
-                </tr>
-                <tr style={{ backgroundColor: '#b4b4b4' }}>
-                  <td className="px-4 py-2 font-bold text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
-                    Total
-                  </td>
-                  <td className="px-4 py-2 text-right font-bold text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
-                    {invoiceTotalCost.toFixed(2)}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          {/* Total Amount Due in Words */}
-          <div className="mb-6" style={{ fontFamily: 'Times New Roman, serif', fontSize: '14pt' }}>
-            <p className="text-zinc-900" style={{ lineHeight: '1.5' }}>
-              <span className="font-bold">Total Amount Due:</span> <span className="font-normal">{convertAmountToWords(invoiceTotalCost)}</span>
-            </p>
-          </div>
-
-          {/* Method of Payment Section */}
-          <div style={{ fontFamily: 'Times New Roman, serif', fontSize: '14pt', lineHeight: '1.3' }}>
-            <p className="font-bold text-zinc-900 mb-2">Method of Payment:</p>
-            <div style={{ fontSize: '14pt', lineHeight: '1.3' }}>
-              <p className="text-zinc-900" style={{ marginBottom: '8px' }}>
-                Kindly arrange for the transfer of the amount to our bank account with the Capital Bank of Jordan with the following particulars :
-              </p>
-              <p className="font-bold text-zinc-900" style={{ marginBottom: '4px' }}>ACCOUNT NAME: ALI SHARIF ZU'BI ADVOCATES & LEGAL CONSULTANTS</p>
-              <p className="font-bold text-zinc-900" style={{ marginBottom: '4px' }}>ACCOUNT NO.: 02103/224332/00</p>
-              <p className="text-zinc-900" style={{ marginBottom: '4px' }}>CAPITAL BANK OF JORDAN</p>
-              <p className="font-bold text-zinc-900" style={{ marginBottom: '12px' }}>SWIFT CODE : EFBKJOAM</p>
-              <div style={{ marginLeft: '20px', marginTop: '8px' }}>
-                <p className="font-bold text-zinc-900" style={{ marginBottom: '4px' }}>CORRESPONDING BANK:</p>
-                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>BANK OF NEW YORK</p>
-                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>HEAD OFFICE</p>
-                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>48 WALL STREET</p>
-                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>NEW YORK, NEW YORK 10286</p>
-                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>ACC. NO. 8900331305</p>
-                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>Swift Code: IRVTUS3N</p>
-                <p className="text-zinc-900" style={{ marginBottom: '8px' }}>ABA No. 021000018</p>
-              </div>
-              <p className="font-bold text-zinc-900" style={{ marginTop: '12px' }}>
-                (PLEASE INSERT COMPANY NAME AND INVOICE NUMBER FOR IDENTIFICATION PURPOSES)
-              </p>
-            </div>
-          </div>
-
-          {/* Print Invoice Button */}
-          <div className="mt-6 flex justify-end">
-            <button
-              type="button"
-              onClick={handlePrintInvoice}
-              className="rounded border-2 border-red-900 bg-white px-6 py-2 text-sm font-medium text-red-900 hover:bg-red-50"
-            >
-              Print
-            </button>
-          </div>
-        </section>
-      )}
-
-      {/* Invoices Table Section - Shown when "View Invoices" is clicked, below Invoice layout */}
-      {showInvoices && reportRows.length > 0 && (
-        <section className="mt-6 rounded-lg border border-zinc-200 bg-white shadow-sm">
+        <section className="rounded-lg border border-zinc-200 bg-white shadow-sm">
           <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3">
             <h2 className="text-base font-semibold text-zinc-900">Invoices</h2>
             <button
@@ -1558,10 +1766,14 @@ export default function ReportsPage() {
             <div className="px-4 py-8 text-center text-sm text-zinc-600">
               Loading...
             </div>
+          ) : filteredRowsForInvoices.length === 0 ? (
+            <div className="px-4 py-8 text-center text-sm text-zinc-600">
+              No invoices available (all timesheets are already billed)
+            </div>
           ) : (
             <DataTable
               columns={columns as any}
-              rows={rows}
+              rows={filteredRowsForInvoices}
               pageSize={15}
               renderCell={({ row, column }) => {
                 if (column.key === "saveDiscard") {
@@ -1733,20 +1945,207 @@ export default function ReportsPage() {
           )}
 
           {/* Summary Section */}
-          {rows.length > 0 && (
+          {filteredRowsForInvoices.length > 0 && (
             <div className="border-t border-zinc-200 px-4 py-3 bg-zinc-50">
               <div className="flex justify-between text-sm">
                 <span className="font-medium text-zinc-700">
-                  Total Durations: {rows.reduce((sum, row) => sum + (row.timeDuration || 0), 0).toFixed(2)}
+                  Total Durations: {filteredRowsForInvoices.reduce((sum, row) => sum + (row.timeDuration || 0), 0).toFixed(2)}
                 </span>
                 <span className="font-medium text-zinc-700">
-                  Total Cost: {rows.reduce((sum, row) => sum + ((row.rating || 0) * (row.timeDuration || 0)), 0).toFixed(2)}
+                  Total Cost: {filteredRowsForInvoices.reduce((sum, row) => sum + ((row.rating || 0) * (row.timeDuration || 0)), 0).toFixed(2)}
                 </span>
               </div>
             </div>
           )}
         </section>
       )}
+
+      {/* Total Durations and Total Cost - Between table and invoice layout */}
+      {showInvoices && filteredRowsForInvoices.length > 0 && (
+        <section className="mt-6 rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
+          <div className="flex items-center gap-6" style={{ fontFamily: 'Helvetica, Arial, sans-serif', fontSize: '11pt' }}>
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-zinc-900">Total Durations:</span>
+              <input
+                type="number"
+                step="0.01"
+                className="w-24 rounded border border-zinc-300 px-2 py-1 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-1 focus:ring-zinc-900"
+                value={invoiceTotalDuration}
+                onChange={(e) => setInvoiceTotalDuration(parseFloat(e.target.value) || 0)}
+                style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-bold text-zinc-900">Total Cost:</span>
+              <input
+                type="number"
+                step="0.01"
+                className="w-32 rounded border border-zinc-300 px-2 py-1 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-1 focus:ring-zinc-900"
+                value={invoiceTotalCost}
+                onChange={(e) => setInvoiceTotalCost(parseFloat(e.target.value) || 0)}
+                style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
+              />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Invoice Section - Only shown when "View Invoices" is clicked */}
+      {showInvoices && filteredRowsForInvoices.length > 0 && (
+        <section className="mt-6 bg-white p-8" style={{ fontFamily: 'Helvetica, Arial, sans-serif', width: '210mm', minHeight: '297mm', margin: '0 auto', padding: '20mm' }}>
+          {/* Header with Logo and Title */}
+          <div className="mb-8">
+            {/* Logo on first row - right aligned */}
+            <div className="flex justify-end mb-4">
+              <img
+                src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQT1HMG_DmBNIESLwXHdz6xlxrsge8z-PNXaw&s"
+                alt="Firm logo"
+                style={{ height: '50px', width: 'auto' }}
+              />
+            </div>
+            
+            {/* Title on second row - centered with underline */}
+            <div className="text-center">
+              <h2 className="font-bold text-zinc-900 mb-1" style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif', fontWeight: 'bold' }}>
+                Note of Professional Charges
+              </h2>
+              <div className="border-b border-zinc-900 mx-auto" style={{ width: '280px', marginTop: '3px' }}></div>
+            </div>
+          </div>
+
+          {/* Client Details Section - Left aligned, single column */}
+          <div className="mb-6" style={{ fontFamily: 'Helvetica, Arial, sans-serif', fontSize: '11pt' }}>
+            <div className="space-y-3">
+              <div className="flex items-start">
+                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>Client:</span>
+                <span className="text-zinc-900">{clientNames}</span>
+              </div>
+              <div className="flex items-start">
+                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>File No.:</span>
+                <input
+                  type="text"
+                  className="flex-1 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-0"
+                  value={fileNumber}
+                  onChange={(e) => setFileNumber(e.target.value)}
+                  placeholder={matterCode}
+                  style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
+                />
+              </div>
+              <div className="flex items-start">
+                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>Invoice No.:</span>
+                <input
+                  type="text"
+                  className="flex-1 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-0"
+                  value={invoiceNumber}
+                  onChange={(e) => setInvoiceNumber(e.target.value)}
+                  placeholder="Enter invoice number"
+                  style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
+                />
+              </div>
+              <div className="flex items-start">
+                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>Re:</span>
+                <input
+                  type="text"
+                  className="flex-1 border-0 border-b border-zinc-300 bg-transparent px-0 py-0 text-zinc-900 focus:border-zinc-900 focus:outline-none focus:ring-0"
+                  value={reField}
+                  onChange={(e) => setReField(e.target.value)}
+                  placeholder={matterName}
+                  style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}
+                />
+              </div>
+              <div className="flex items-start">
+                <span className="font-bold text-zinc-900" style={{ minWidth: '110px', display: 'inline-block' }}>Date:</span>
+                <span className="text-zinc-900" style={{ fontSize: '11pt', fontFamily: 'Helvetica, Arial, sans-serif' }}>{new Date().toLocaleDateString("en-GB")}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Charges Summary Table */}
+          <div className="mb-6">
+            <table className="w-full border-collapse" style={{ fontFamily: 'Helvetica, Arial, sans-serif', fontSize: '11pt', border: '1px solid #000' }}>
+              <thead>
+                <tr style={{ backgroundColor: '#e5e5e5' }}>
+                  <th className="px-4 py-2 text-left font-bold text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
+                    Description
+                  </th>
+                  <th className="px-4 py-2 text-right font-bold text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
+                    Amount in U.S. Dollars
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className="px-4 py-2 text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
+                    Professional Charges (as per attached breakdown)
+                  </td>
+                  <td className="px-4 py-2 text-right text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
+                    {invoiceTotalCost.toFixed(2)}
+                  </td>
+                </tr>
+                <tr style={{ backgroundColor: '#b4b4b4' }}>
+                  <td className="px-4 py-2 font-bold text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
+                    Total
+                  </td>
+                  <td className="px-4 py-2 text-right font-bold text-zinc-900" style={{ fontSize: '11pt', border: '1px solid #000' }}>
+                    {invoiceTotalCost.toFixed(2)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {/* Total Amount Due in Words */}
+          <div className="mb-6" style={{ fontFamily: 'Times New Roman, serif', fontSize: '14pt' }}>
+            <p className="text-zinc-900" style={{ lineHeight: '1.5' }}>
+              <span className="font-bold">Total Amount Due:</span> <span className="font-normal">{convertAmountToWords(invoiceTotalCost)}</span>
+            </p>
+          </div>
+
+          {/* Method of Payment Section */}
+          <div style={{ fontFamily: 'Times New Roman, serif', fontSize: '14pt', lineHeight: '1.3' }}>
+            <p className="font-bold text-zinc-900 mb-2">Method of Payment:</p>
+            <div style={{ fontSize: '14pt', lineHeight: '1.3' }}>
+              <p className="text-zinc-900" style={{ marginBottom: '8px' }}>
+                Kindly arrange for the transfer of the amount to our bank account with the Capital Bank of Jordan with the following particulars :
+              </p>
+              <p className="font-bold text-zinc-900" style={{ marginBottom: '4px' }}>ACCOUNT NAME: ALI SHARIF ZU'BI ADVOCATES & LEGAL CONSULTANTS</p>
+              <p className="font-bold text-zinc-900" style={{ marginBottom: '4px' }}>ACCOUNT NO.: 02103/224332/00</p>
+              <p className="text-zinc-900" style={{ marginBottom: '4px' }}>CAPITAL BANK OF JORDAN</p>
+              <p className="font-bold text-zinc-900" style={{ marginBottom: '12px' }}>SWIFT CODE : EFBKJOAM</p>
+              <div style={{ marginLeft: '20px', marginTop: '8px' }}>
+                <p className="font-bold text-zinc-900" style={{ marginBottom: '4px' }}>CORRESPONDING BANK:</p>
+                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>BANK OF NEW YORK</p>
+                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>HEAD OFFICE</p>
+                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>48 WALL STREET</p>
+                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>NEW YORK, NEW YORK 10286</p>
+                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>ACC. NO. 8900331305</p>
+                <p className="text-zinc-900" style={{ marginBottom: '2px' }}>Swift Code: IRVTUS3N</p>
+                <p className="text-zinc-900" style={{ marginBottom: '8px' }}>ABA No. 021000018</p>
+              </div>
+              <p className="font-bold text-zinc-900" style={{ marginTop: '12px' }}>
+                (PLEASE INSERT COMPANY NAME AND INVOICE NUMBER FOR IDENTIFICATION PURPOSES)
+              </p>
+            </div>
+          </div>
+
+          {/* Print Invoice Button */}
+          <div className="mt-6 flex justify-end">
+            <button
+              type="button"
+              onClick={handlePrintInvoice}
+              disabled={invoicePrinted || allRecordsBilled}
+              className={`rounded border-2 px-6 py-2 text-sm font-medium ${
+                invoicePrinted || allRecordsBilled
+                  ? "border-zinc-300 bg-zinc-100 text-zinc-400 cursor-not-allowed"
+                  : "border-red-900 bg-white text-red-900 hover:bg-red-50"
+              }`}
+            >
+              {invoicePrinted || allRecordsBilled ? "Invoice Printed" : "Print"}
+            </button>
+          </div>
+        </section>
+      )}
+
 
       {/* Printed Invoices Table Section - Shown when "Printed Invoice" is clicked */}
       {showPrintedInvoices && (
@@ -1815,8 +2214,7 @@ export default function ReportsPage() {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        // TODO: Implement edit invoice functionality
-                        alert(`Edit invoice ${row.id}`);
+                        router.push(`/main/reports/invoice/${row.id}`);
                       }}
                       className="rounded bg-red-900 px-3 py-1 text-xs font-medium text-white hover:bg-red-800"
                     >
@@ -1831,6 +2229,7 @@ export default function ReportsPage() {
           )}
         </section>
       )}
+
     </div>
   );
 }

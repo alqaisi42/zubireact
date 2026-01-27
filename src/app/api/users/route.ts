@@ -2,11 +2,22 @@ import { NextResponse } from "next/server";
 import {
   createUser,
   getUsers,
+  getUserLevels,
+  updateUserRole,
   type CreateUserInput,
+  type UpdateUserRoleInput,
 } from "@/application/usecases/users";
 
-export async function GET() {
+export async function GET(req: Request) {
   try {
+    const { searchParams } = new URL(req.url);
+    const type = searchParams.get("type");
+
+    if (type === "userLevels") {
+      const userLevels = await getUserLevels();
+      return NextResponse.json({ userLevels });
+    }
+
     const users = await getUsers();
     return NextResponse.json({ users });
   } catch (error) {
@@ -47,6 +58,43 @@ export async function POST(req: Request) {
     console.error("POST /api/users error", error);
     return NextResponse.json(
       { error: "Failed to create user" },
+      { status: 500 },
+    );
+  }
+}
+
+export async function PUT(req: Request) {
+  try {
+    const body = (await req.json()) as Partial<UpdateUserRoleInput>;
+    const { type } = body as any;
+
+    if (type === "updateRole") {
+      const { id, userLevelId, isSuperAdmin } = body as UpdateUserRoleInput;
+
+      if (!id || userLevelId === undefined || isSuperAdmin === undefined) {
+        return NextResponse.json(
+          { error: "Missing required fields: id, userLevelId, isSuperAdmin" },
+          { status: 400 },
+        );
+      }
+
+      const user = await updateUserRole({
+        id: Number(id),
+        userLevelId: userLevelId !== null ? Number(userLevelId) : null,
+        isSuperAdmin: Boolean(isSuperAdmin),
+      });
+
+      return NextResponse.json({ user });
+    }
+
+    return NextResponse.json(
+      { error: "Invalid request type" },
+      { status: 400 },
+    );
+  } catch (error) {
+    console.error("PUT /api/users error", error);
+    return NextResponse.json(
+      { error: "Failed to update user role" },
       { status: 500 },
     );
   }

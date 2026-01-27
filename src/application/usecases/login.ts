@@ -21,9 +21,12 @@ export async function loginUser(email: string): Promise<AuthUser | null> {
     .request()
     .input("email", email)
     .query(`
-      SELECT TOP 1 *
-      FROM dbo.Users
-      WHERE Users_ADUserName = @email
+      SELECT TOP 1 
+        U.*,
+        L.UserLevels_Name
+      FROM dbo.Users U
+      LEFT JOIN dbo.UserLevels L ON U.Users_UserLevels_ID = L.ID
+      WHERE U.Users_ADUserName = @email
     `);
 
   if (!result.recordset || result.recordset.length === 0) {

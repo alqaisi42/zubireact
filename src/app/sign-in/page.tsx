@@ -2,9 +2,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useUser } from "@/contexts/UserContext";
 
 export default function SignInPage() {
   const router = useRouter();
+  const { setUser } = useUser();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -31,8 +33,37 @@ export default function SignInPage() {
         return;
       }
 
-      // On success, navigate to the main application area
-      router.push("/main/lawyers");
+      // Extract user info and determine user level
+      const userData = data.user;
+      const userInfo = {
+        id: userData.ID || userData.id,
+        displayName: userData.Users_DisplayName || userData.displayName || "",
+        username: userData.Users_ADUserName || userData.username || email,
+        email: userData.Users_Email || userData.email || email,
+        isSuperAdmin: Boolean(userData.Users_IsSuperAdmin || userData.isSuperAdmin),
+        userLevelId: userData.Users_UserLevels_ID || userData.userLevelId || null,
+        userLevelName: userData.UserLevels_Name || userData.userLevelName || null,
+      };
+
+      // Store user info in localStorage and context
+      localStorage.setItem("user", JSON.stringify(userInfo));
+      setUser(userInfo);
+
+      // Navigate based on user role
+      const isAdmin = userInfo.isSuperAdmin;
+      const isOfficer = userInfo.userLevelName?.toLowerCase() === "officer";
+      const isAttorney = userInfo.userLevelName?.toLowerCase() === "attorney" && !isAdmin;
+
+      if (isAdmin || isOfficer) {
+        // Admin or Officer: go to lawyers page (full access)
+        router.push("/main/lawyers");
+      } else if (isAttorney) {
+        // Attorney: go to timesheet page (limited access)
+        router.push("/main/timesheet");
+      } else {
+        // Default: go to timesheet page
+        router.push("/main/timesheet");
+      }
     } catch (err: any) {
       setError(err?.message || "Unexpected error.");
     } finally {
@@ -43,11 +74,20 @@ export default function SignInPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-zinc-50 font-sans dark:bg-black">
       <main className="flex w-full max-w-md flex-col gap-6 rounded-2xl border border-zinc-200 bg-white p-8 text-zinc-900 shadow-sm dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-50">
-        <header className="space-y-1 text-center">
-          <h1 className="text-2xl font-semibold">Sign in</h1>
-          <p className="text-sm text-zinc-600 dark:text-zinc-400">
-            Enter your credentials to access the system.
-          </p>
+        <header className="space-y-4 text-center">
+          <div className="flex justify-center">
+            <img
+              src="https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQT1HMG_DmBNIESLwXHdz6xlxrsge8z-PNXaw&s"
+              alt="Firm logo"
+              className="h-16 w-auto"
+            />
+          </div>
+          <div className="space-y-1">
+            <h1 className="text-2xl font-semibold">Sign in</h1>
+            <p className="text-sm text-zinc-600 dark:text-zinc-400">
+              Enter your credentials to access the system.
+            </p>
+          </div>
         </header>
 
         <form onSubmit={handleSubmit} className="space-y-4">
@@ -94,7 +134,7 @@ export default function SignInPage() {
           <button
             type="submit"
             disabled={isSubmitting}
-            className="flex w-full items-center justify-center rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-70 dark:bg-zinc-50 dark:text-zinc-900 dark:hover:bg-zinc-200"
+            className="flex w-full items-center justify-center rounded-lg bg-red-900 px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-red-800 disabled:cursor-not-allowed disabled:opacity-70"
           >
             {isSubmitting ? "Signing in..." : "Sign in"}
           </button>

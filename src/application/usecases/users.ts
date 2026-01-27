@@ -28,6 +28,18 @@ export type UpdateUserInput = {
   email: string;
   isSuperAdmin: boolean;
   isActive: boolean;
+  userLevelId?: number | null;
+};
+
+export type UserLevelOption = {
+  value: number;
+  label: string;
+};
+
+export type UpdateUserRoleInput = {
+  id: number;
+  userLevelId: number | null;
+  isSuperAdmin: boolean;
 };
 
 export async function getUsers(): Promise<UserRow[]> {
@@ -135,6 +147,7 @@ export async function updateUser(input: UpdateUserInput): Promise<UserRow> {
     .input("email", input.email)
     .input("isSuperAdmin", input.isSuperAdmin ? 1 : 0)
     .input("isActive", input.isActive ? 1 : 0)
+    .input("userLevelId", input.userLevelId ?? null)
     .query(`
       UPDATE dbo.Users
       SET
@@ -143,7 +156,8 @@ export async function updateUser(input: UpdateUserInput): Promise<UserRow> {
         Users_CostPerTimeUnit = @costPerTimeUnit,
         Users_Email = @email,
         Users_IsSuperAdmin = @isSuperAdmin,
-        Users_Useractive = @isActive
+        Users_Useractive = @isActive,
+        Users_UserLevels_ID = @userLevelId
       OUTPUT
         INSERTED.ID,
         INSERTED.Users_DisplayName,
@@ -168,5 +182,73 @@ export async function updateUser(input: UpdateUserInput): Promise<UserRow> {
     isActive: Boolean(row.Users_Useractive),
     userLevelId: row.Users_UserLevels_ID ?? null,
     userLevelName: null,
+  };
+}
+
+export async function getUserLevels(): Promise<UserLevelOption[]> {
+  const conn = await getConnection();
+
+  const result = await conn.request().query(`
+    SELECT ID, UserLevels_Name
+    FROM dbo.UserLevels
+    ORDER BY UserLevels_Name
+  `);
+
+  return result.recordset.map((row: any) => ({
+    value: row.ID,
+    label: row.UserLevels_Name ?? "",
+  }));
+}
+
+export async function updateUserRole(input: UpdateUserRoleInput): Promise<UserRow> {
+  const conn = await getConnection();
+
+  const result = await conn
+    .request()
+    .input("id", input.id)
+    .input("userLevelId", input.userLevelId ?? null)
+    .input("isSuperAdmin", input.isSuperAdmin ? 1 : 0)
+    .query(`
+      UPDATE dbo.Users
+      SET
+        Users_UserLevels_ID = @userLevelId,
+        Users_IsSuperAdmin = @isSuperAdmin
+      OUTPUT
+        INSERTED.ID,
+        INSERTED.Users_DisplayName,
+        INSERTED.Users_ADUserName,
+        INSERTED.Users_CostPerTimeUnit,
+        INSERTED.Users_Email,
+        INSERTED.Users_IsSuperAdmin,
+        INSERTED.Users_Useractive,
+        INSERTED.Users_UserLevels_ID
+      WHERE ID = @id
+    `);
+
+  const row = result.recordset[0];
+
+  // Get user level name
+  let userLevelName = null;
+  if (input.userLevelId) {
+    const levelResult = await conn.request()
+      .input("userLevelId", input.userLevelId)
+      .query(`
+        SELECT UserLevels_Name
+        FROM dbo.UserLevels
+        WHERE ID = @userLevelId
+      `);
+    userLevelName = levelResult.recordset[0]?.UserLevels_Name ?? null;
+  }
+
+  return {
+    id: row.ID,
+    displayName: row.Users_DisplayName,
+    username: row.Users_ADUserName,
+    costPerTimeUnit: Number(row.Users_CostPerTimeUnit ?? 0),
+    email: row.Users_Email,
+    isSuperAdmin: Boolean(row.Users_IsSuperAdmin),
+    isActive: Boolean(row.Users_Useractive),
+    userLevelId: row.Users_UserLevels_ID ?? null,
+    userLevelName: userLevelName,
   };
 }

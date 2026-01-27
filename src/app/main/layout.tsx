@@ -3,24 +3,60 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import type { ReactNode } from "react";
+import { useUser } from "@/contexts/UserContext";
+import { useEffect } from "react";
 
-const navItems = [
+const allNavItems = [
   { name: "Lawyers", href: "/main/lawyers" },
   { name: "Matters", href: "/main/matters" },
   { name: "Clients", href: "/main/clients" },
   { name: "TimeSheet", href: "/main/timesheet" },
   { name: "Rating", href: "/main/rating" },
   { name: "Reports", href: "/main/reports" },
+  { name: "Manage Roles", href: "/main/manage-roles" },
 ];
 
 export default function MainLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { user, canAccessAllTabs, isAttorney } = useUser();
+
+  useEffect(() => {
+    // Redirect to sign-in if no user
+    if (!user && pathname.startsWith("/main")) {
+      router.push("/sign-in");
+      return;
+    }
+
+    // For attorneys: redirect away from restricted pages
+    if (isAttorney && user && pathname.startsWith("/main")) {
+      const restrictedPaths = [
+        "/main/lawyers",
+        "/main/matters",
+        "/main/clients",
+        "/main/rating",
+        "/main/reports",
+        "/main/manage-roles",
+      ];
+      
+      if (restrictedPaths.some((path) => pathname.startsWith(path))) {
+        router.push("/main/timesheet");
+      }
+    }
+  }, [user, pathname, router, isAttorney]);
 
   const handleSignOut = () => {
-    // Clear any session data if needed
+    // Clear user data
+    localStorage.removeItem("user");
     router.push("/sign-in");
   };
+
+  // Filter navigation items based on user role
+  const navItems = canAccessAllTabs
+    ? allNavItems
+    : isAttorney
+    ? allNavItems.filter((item) => item.name === "TimeSheet")
+    : allNavItems.filter((item) => item.name === "TimeSheet");
 
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900">

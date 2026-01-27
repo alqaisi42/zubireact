@@ -414,19 +414,12 @@ export async function addInvoice(
 
   // This is a simplified version - you may need to adjust based on your stored procedure
   const query = `
-    DECLARE 
-      @InvoiceNumber NVARCHAR(50) = @invoiceNumber,
-      @InvoiceDate NVARCHAR(50) = @invoiceDate,
-      @InvoiceMatterID INT = @invoiceMatterId,
-      @InvoiceClientID INT = @invoiceClientId,
-      @TimesheetID NVARCHAR(4000) = @timesheetIdList,
-      @AmountValues NVARCHAR(4000) = @totalAmount,
-      @InvoiceID INT;
+    DECLARE @InvoiceID INT;
 
     IF OBJECT_ID('tempdb..#TimeSheetIDTbl') IS NOT NULL DROP TABLE #TimeSheetIDTbl;
     CREATE TABLE #TimeSheetIDTbl (counter INT IDENTITY(1,1), value NVARCHAR(50));
     INSERT INTO #TimeSheetIDTbl
-    SELECT value FROM dbo.fn_Split(@TimesheetID, ',') WHERE value <> '';
+    SELECT value FROM dbo.fn_Split(@timesheetIdList, ',') WHERE value <> '';
 
     BEGIN TRY
       BEGIN TRANSACTION;
@@ -440,10 +433,10 @@ export async function addInvoice(
         Invoice_Currencies_ID
       )
       VALUES (
-        @InvoiceNumber,
-        CAST(@InvoiceDate AS DATETIME),
-        @InvoiceClientID,
-        @InvoiceMatterID,
+        @invoiceNumber,
+        CAST(@invoiceDate AS DATETIME),
+        @invoiceClientId,
+        @invoiceMatterId,
         0,
         83
       );
@@ -463,7 +456,7 @@ export async function addInvoice(
       THROW;
     END CATCH;
 
-    DROP TABLE #TimeSheetIDTbl;
+    IF OBJECT_ID('tempdb..#TimeSheetIDTbl') IS NOT NULL DROP TABLE #TimeSheetIDTbl;
   `;
 
   request.input("invoiceNumber", invoiceNumber);

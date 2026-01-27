@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { DataTable } from "@/presentation/components/DataTable";
 import { SearchableSelect } from "@/presentation/components/SearchableSelect";
+import { useUser } from "@/contexts/UserContext";
 import type {
   TimeSheetRow,
   ActivityOption,
@@ -52,6 +53,7 @@ const columns = [
 
 export default function TimeSheetPage() {
   const router = useRouter();
+  const { user, isAttorney } = useUser();
   const [rows, setRows] = useState<TableRow[]>([]);
   const [timesheets, setTimesheets] = useState<TimeSheetRow[]>([]);
   const [attorneys, setAttorneys] = useState<AttorneyOption[]>([]);
@@ -101,7 +103,18 @@ export default function TimeSheetPage() {
       const statusesData = await statusesRes.json();
       const billingData = await billingRes.json();
 
-      if (attorneysRes.ok) setAttorneys(attorneysData.attorneys);
+      let loadedAttorneys = attorneysData.attorneys || [];
+      
+      // For attorneys: filter to show only themselves
+      if (isAttorney && user) {
+        loadedAttorneys = loadedAttorneys.filter((a: AttorneyOption) => a.code === user.id);
+        // Auto-select current user
+        if (loadedAttorneys.length > 0 && !selectedAttorney) {
+          setSelectedAttorney(String(user.id));
+        }
+      }
+      
+      setAttorneys(loadedAttorneys);
       if (clientsRes.ok) setClients(clientsData.clients);
       if (activitiesRes.ok) setActivities(activitiesData.activities);
       if (statusesRes.ok) setTimeSheetStatuses(statusesData.timeSheetStatuses || []);
@@ -136,7 +149,12 @@ export default function TimeSheetPage() {
       setError(null);
 
       const params = new URLSearchParams();
-      if (selectedAttorney) params.append("userId", selectedAttorney);
+      // For attorneys: always filter by their own user ID
+      if (isAttorney && user) {
+        params.append("userId", String(user.id));
+      } else if (selectedAttorney) {
+        params.append("userId", selectedAttorney);
+      }
       if (selectedClient) params.append("clientId", selectedClient);
       if (selectedMatter) params.append("matterId", selectedMatter);
       if (selectedTimeSheetStatus) params.append("timeSheetStatusId", selectedTimeSheetStatus);
@@ -185,8 +203,14 @@ export default function TimeSheetPage() {
 
   useEffect(() => {
     loadOptions();
-    loadTimeSheets();
   }, []);
+
+  useEffect(() => {
+    // Load timesheets when user is available (for attorneys to auto-filter)
+    if (user) {
+      loadTimeSheets();
+    }
+  }, [user, selectedAttorney, selectedClient, selectedMatter, selectedTimeSheetStatus, dateFrom, dateTo, fullPeriod]);
 
   useEffect(() => {
     loadMatters(selectedClient || undefined);
@@ -216,6 +240,15 @@ export default function TimeSheetPage() {
 
   async function handleDeleteTimeSheet(id: number) {
     if (!window.confirm("Delete this timesheet?")) return;
+
+    // For attorneys: verify they can only delete their own timesheets
+    if (isAttorney && user) {
+      const timesheet = timesheets.find((t) => t.id === id);
+      if (timesheet && timesheet.userId !== user.id) {
+        setError("You can only delete your own timesheets");
+        return;
+      }
+    }
 
     try {
       setError(null);
@@ -345,6 +378,7 @@ export default function TimeSheetPage() {
               value={selectedAttorney}
               onChange={setSelectedAttorney}
               placeholder="Filter by user"
+              disabled={isAttorney}
             />
           </div>
 
@@ -457,6 +491,15 @@ export default function TimeSheetPage() {
             onVisibleColumnsChange={setVisibleColumns}
             renderCell={({ row, column }) => {
               if (column.key === ("actions" as any)) {
+                // For attorneys: only show actions for their own timesheets
+                // (This is already filtered, but adding safety check)
+                const timesheet = timesheets.find((t) => t.id === row.id);
+                const canEdit = !isAttorney || (isAttorney && user && timesheet && timesheet.userId === user.id);
+                
+                if (!canEdit) {
+                  return null;
+                }
+                
                 return (
                   <div className="flex gap-2">
                     <button

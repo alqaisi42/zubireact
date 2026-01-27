@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter, useParams } from "next/navigation";
 import { DataTable } from "@/presentation/components/DataTable";
 import { SearchableSelect } from "@/presentation/components/SearchableSelect";
+import { useUser } from "@/contexts/UserContext";
 import type {
   TimeSheetRow,
   ActivityOption,
@@ -46,6 +47,7 @@ const columns = [
 export default function TimeSheetDetailsPage() {
   const router = useRouter();
   const params = useParams();
+  const { user, isAttorney } = useUser();
   const id = params.id === "new" ? null : Number(params.id);
 
   const [timesheets, setTimesheets] = useState<TimeSheetRow[]>([]);
@@ -80,6 +82,7 @@ export default function TimeSheetDetailsPage() {
   const [isDateReadOnly, setIsDateReadOnly] = useState(false);
   const [selectedTimeSheetId, setSelectedTimeSheetId] = useState<number | null>(null);
   const [selectedTimeSheetActivityId, setSelectedTimeSheetActivityId] = useState<number | null>(null);
+  const [originalTimeSheetStatusId, setOriginalTimeSheetStatusId] = useState<number | null>(null);
 
   useEffect(() => {
     loadOptions();
@@ -89,6 +92,10 @@ export default function TimeSheetDetailsPage() {
       loadTimeSheets();
       // Set default status to "Opened" for new timesheet
       setDefaultOpenedStatus();
+      // For attorneys: auto-set their user ID for new timesheets
+      if (isAttorney && user && !form.attorneyId) {
+        setForm((f) => ({ ...f, attorneyId: String(user.id) }));
+      }
     }
   }, [id]);
 
@@ -98,6 +105,13 @@ export default function TimeSheetDetailsPage() {
       setDefaultOpenedStatus();
     }
   }, [timeSheetStatuses, id]);
+
+  useEffect(() => {
+    // For attorneys: auto-set their user ID when user is loaded (for new timesheets)
+    if (isAttorney && user && !id && !form.attorneyId) {
+      setForm((f) => ({ ...f, attorneyId: String(user.id) }));
+    }
+  }, [isAttorney, user, id]);
 
   useEffect(() => {
     if (form.clientId) {
@@ -132,7 +146,18 @@ export default function TimeSheetDetailsPage() {
           billingRes.json(),
         ]);
 
-      if (attorneysRes.ok) setAttorneys(attorneysData.attorneys || []);
+      let loadedAttorneys = attorneysData.attorneys || [];
+      
+      // For attorneys: filter to show only themselves and auto-select
+      if (isAttorney && user) {
+        loadedAttorneys = loadedAttorneys.filter((a: AttorneyOption) => a.code === user.id);
+        // Auto-select current user if not already set
+        if (loadedAttorneys.length > 0 && !form.attorneyId) {
+          setForm((f) => ({ ...f, attorneyId: String(user.id) }));
+        }
+      }
+      
+      setAttorneys(loadedAttorneys);
       if (clientsRes.ok) setClients(clientsData.clients || []);
       if (activitiesRes.ok) setActivities(activitiesData.activities || []);
       if (statusesRes.ok) setTimeSheetStatuses(statusesData.timeSheetStatuses || []);
@@ -150,14 +175,25 @@ export default function TimeSheetDetailsPage() {
 
       if (res.ok && data.timesheet) {
         const ts = data.timesheet as TimeSheetRow;
+        
+        // For attorneys: check if they're trying to edit someone else's timesheet
+        if (isAttorney && user && ts.userId !== user.id) {
+          setError("You can only edit your own timesheets");
+          router.push("/main/timesheet");
+          return;
+        }
+        
         // Convert date format from "YYYY-MM-DD HH:mm" to "YYYY-MM-DDTHH:mm" for datetime-local input
         const dateValue = ts.date 
           ? ts.date.replace(" ", "T")
           : new Date().toISOString().slice(0, 16);
         
+        // For attorneys: always set their own ID
+        const attorneyId = isAttorney && user ? String(user.id) : String(ts.userId ?? "");
+        
         setForm({
           date: dateValue,
-          attorneyId: String(ts.userId ?? ""),
+          attorneyId: attorneyId,
           clientId: String(ts.clientId ?? ""),
           matterId: String(ts.matterId ?? ""),
           activityId: String(ts.activityId ?? ""),
@@ -174,6 +210,7 @@ export default function TimeSheetDetailsPage() {
         setIsDateReadOnly(true);
         setSelectedTimeSheetId(timesheetId); // Store ID for update
         setSelectedTimeSheetActivityId(ts.activityId ?? null); // Store activityId from loaded timesheet
+        setOriginalTimeSheetStatusId(ts.timeSheetStatusId ?? null); // Store original status for attorneys
         if (ts.clientId) {
           await loadMatters(ts.clientId);
         }
@@ -376,10 +413,14 @@ export default function TimeSheetDetailsPage() {
         // Otherwise use default value of 1
       }
 
-      // For new timesheet, send "Waiting for Approval" instead of "Opened"
+      // For attorneys: preserve original status when updating, cannot change status
       let statusIdToSend = form.timeSheetStatusId ? Number(form.timeSheetStatusId) : null;
-      if (!timesheetIdToUpdate) {
-        // Find "Waiting for Approval" status ID (usually ID = 2 based on code)
+      
+      if (isAttorney && timesheetIdToUpdate && originalTimeSheetStatusId !== null) {
+        // For attorneys updating: keep original status, ignore form value
+        statusIdToSend = originalTimeSheetStatusId;
+      } else if (!timesheetIdToUpdate) {
+        // For new timesheet, send "Waiting for Approval" instead of "Opened"
         const waitingStatus = timeSheetStatuses.find(
           (s) => 
             s.label.toLowerCase().includes("waiting") || 
@@ -572,6 +613,7 @@ export default function TimeSheetDetailsPage() {
                   loadTimeSheets();
                 }}
                 placeholder="Select option"
+                disabled={isAttorney}
               />
             </div>
 
@@ -733,6 +775,7 @@ export default function TimeSheetDetailsPage() {
                 setForm((f) => ({ ...f, timeSheetStatusId: value }))
               }
               placeholder="Select option"
+              disabled={isAttorney}
             />
           </div>
 
