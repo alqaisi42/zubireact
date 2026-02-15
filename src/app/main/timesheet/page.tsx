@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { DataTable } from "@/presentation/components/DataTable";
 import { SearchableSelect } from "@/presentation/components/SearchableSelect";
@@ -51,9 +51,17 @@ const columns = [
   { key: "actions", label: "Actions", type: "action" as const, exportable: false },
 ] as const;
 
+/** True when billing status is "Billed" (not "Not Billed" or "Unbilled"). */
+function isBilledStatus(billingStatus: string): boolean {
+  const s = String(billingStatus || "").toLowerCase();
+  return s.includes("billed") && !s.includes("not") && !s.includes("un");
+}
+
 export default function TimeSheetPage() {
   const router = useRouter();
-  const { user, isAttorney } = useUser();
+  const { user, isAttorney, canAccessAllTabs } = useUser();
+  /** When false (lawyer/attorney), timesheet must show only current user's entries. */
+  const restrictToCurrentUser = !canAccessAllTabs;
   const [rows, setRows] = useState<TableRow[]>([]);
   const [timesheets, setTimesheets] = useState<TimeSheetRow[]>([]);
   const [attorneys, setAttorneys] = useState<AttorneyOption[]>([]);
@@ -67,8 +75,14 @@ export default function TimeSheetPage() {
   const [selectedClient, setSelectedClient] = useState<string>("");
   const [selectedMatter, setSelectedMatter] = useState<string>("");
   const [selectedTimeSheetStatus, setSelectedTimeSheetStatus] = useState<string>("");
-  const [dateFrom, setDateFrom] = useState<string>("");
-  const [dateTo, setDateTo] = useState<string>("");
+  const [dateFrom, setDateFrom] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 30);
+    return d.toISOString().slice(0, 10);
+  });
+  const [dateTo, setDateTo] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10)
+  );
   const [fullPeriod, setFullPeriod] = useState<boolean>(false);
 
   const [loading, setLoading] = useState(false);
@@ -79,12 +93,24 @@ export default function TimeSheetPage() {
   const [visibleColumns, setVisibleColumns] = useState<Set<string>>(
     new Set(columns.map((c) => c.key))
   );
+  const [dateSortOrder, setDateSortOrder] = useState<"asc" | "desc">("desc");
   const [approvalPage, setApprovalPage] = useState(1);
   const approvalPageSize = 15;
   const [approvalSearch, setApprovalSearch] = useState<string>("");
   const [approvalDateFrom, setApprovalDateFrom] = useState<string>("");
   const [approvalDateTo, setApprovalDateTo] = useState<string>("");
   const [approvalFullPeriod, setApprovalFullPeriod] = useState<boolean>(false);
+
+  const sortedRows = useMemo(() => {
+    const copy = [...rows];
+    copy.sort((a, b) => {
+      const timeA = a.date ? new Date(a.date).getTime() : 0;
+      const timeB = b.date ? new Date(b.date).getTime() : 0;
+      if (dateSortOrder === "desc") return timeB - timeA;
+      return timeA - timeB;
+    });
+    return copy;
+  }, [rows, dateSortOrder]);
 
   async function loadOptions() {
     try {
@@ -105,11 +131,10 @@ export default function TimeSheetPage() {
 
       let loadedAttorneys = attorneysData.attorneys || [];
       
-      // For attorneys: filter to show only themselves
-      if (isAttorney && user) {
+      // For lawyers (non-admin): filter attorney list to only current user and auto-select
+      if (restrictToCurrentUser && user) {
         loadedAttorneys = loadedAttorneys.filter((a: AttorneyOption) => a.code === user.id);
-        // Auto-select current user
-        if (loadedAttorneys.length > 0 && !selectedAttorney) {
+        if (loadedAttorneys.length > 0) {
           setSelectedAttorney(String(user.id));
         }
       }
@@ -145,35 +170,57 @@ export default function TimeSheetPage() {
 
   async function loadTimeSheets() {
     try {
+      // Lawyers (non-admin) must only see their own timesheets; never fetch without user
+      if (restrictToCurrentUser && !user) {
+        setRows([]);
+        setTimesheets([]);
+        return;
+      }
+
       setLoading(true);
       setError(null);
 
-      const params = new URLSearchParams();
-      // For attorneys: always filter by their own user ID
-      if (isAttorney && user) {
-        params.append("userId", String(user.id));
+      const baseParams = new URLSearchParams();
+      if (restrictToCurrentUser && user) {
+        baseParams.append("userId", String(user.id));
       } else if (selectedAttorney) {
-        params.append("userId", selectedAttorney);
+        baseParams.append("userId", selectedAttorney);
       }
-      if (selectedClient) params.append("clientId", selectedClient);
-      if (selectedMatter) params.append("matterId", selectedMatter);
-      if (selectedTimeSheetStatus) params.append("timeSheetStatusId", selectedTimeSheetStatus);
+      if (selectedClient) baseParams.append("clientId", selectedClient);
+      if (selectedMatter) baseParams.append("matterId", selectedMatter);
+      if (selectedTimeSheetStatus) baseParams.append("timeSheetStatusId", selectedTimeSheetStatus);
       if (!fullPeriod) {
-        if (dateFrom) params.append("dateFrom", dateFrom);
-        if (dateTo) params.append("dateTo", dateTo);
+        if (dateFrom) baseParams.append("dateFrom", dateFrom);
+        if (dateTo) baseParams.append("dateTo", dateTo);
       }
-      params.append("fullPeriod", fullPeriod ? "true" : "false");
-      params.append("page", "1");
-      params.append("pageSize", "50");
+      baseParams.append("fullPeriod", fullPeriod ? "true" : "false");
 
-      const res = await fetch(`/api/timesheets?${params.toString()}`);
-      const data = await res.json();
+      const fetchPageSize = fullPeriod ? 500 : 50;
+      let list: TimeSheetRow[] = [];
+      let page = 1;
+      let total = 0;
 
-      if (!res.ok) {
-        throw new Error(data?.error || "Failed to load timesheets");
-      }
+      do {
+        const params = new URLSearchParams(baseParams);
+        params.append("page", String(page));
+        params.append("pageSize", String(fetchPageSize));
 
-      const list = data.timesheets as TimeSheetRow[];
+        const res = await fetch(`/api/timesheets?${params.toString()}`);
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(data?.error || "Failed to load timesheets");
+        }
+
+        const chunk = data.timesheets as TimeSheetRow[];
+        total = Number(data.total) ?? 0;
+        list = list.concat(chunk);
+
+        const hasMore = fullPeriod && chunk.length === fetchPageSize && list.length < total;
+        if (!hasMore) break;
+        page += 1;
+      } while (true);
+
       setTimesheets(list);
 
       const mapped: TableRow[] = list.map((t) => ({
@@ -203,14 +250,14 @@ export default function TimeSheetPage() {
 
   useEffect(() => {
     loadOptions();
-  }, []);
+  }, [user?.id, restrictToCurrentUser]);
 
   useEffect(() => {
-    // Load timesheets when user is available (for attorneys to auto-filter)
-    if (user) {
-      loadTimeSheets();
-    }
-  }, [user, selectedAttorney, selectedClient, selectedMatter, selectedTimeSheetStatus, dateFrom, dateTo, fullPeriod]);
+    // For lawyers, only load after user is available so we always filter by current user
+    if (restrictToCurrentUser && !user) return;
+    if (!user) return;
+    loadTimeSheets();
+  }, [user, restrictToCurrentUser, selectedAttorney, selectedClient, selectedMatter, selectedTimeSheetStatus, dateFrom, dateTo, fullPeriod]);
 
   useEffect(() => {
     loadMatters(selectedClient || undefined);
@@ -225,25 +272,29 @@ export default function TimeSheetPage() {
   }
 
   async function handleClearFilters() {
-    setSelectedAttorney("");
+    // Lawyers always keep attorney filter on themselves
+    if (!restrictToCurrentUser) setSelectedAttorney("");
     setSelectedClient("");
     setSelectedMatter("");
     setSelectedTimeSheetStatus("");
     setDateFrom("");
     setDateTo("");
     setFullPeriod(false);
-    // Wait for state to update, then reload
     setTimeout(async () => {
       await loadTimeSheets();
     }, 100);
   }
 
   async function handleDeleteTimeSheet(id: number) {
+    const timesheet = timesheets.find((t) => t.id === id);
+    if (timesheet && isBilledStatus(timesheet.billingStatus ?? "")) {
+      setError("Billed timesheets cannot be deleted.");
+      return;
+    }
     if (!window.confirm("Delete this timesheet?")) return;
 
     // For attorneys: verify they can only delete their own timesheets
     if (isAttorney && user) {
-      const timesheet = timesheets.find((t) => t.id === id);
       if (timesheet && timesheet.userId !== user.id) {
         setError("You can only delete your own timesheets");
         return;
@@ -375,10 +426,10 @@ export default function TimeSheetPage() {
                 { value: "", label: "Filter by user" },
                 ...attorneys.map((a) => ({ value: String(a.code), label: a.name })),
               ]}
-              value={selectedAttorney}
+              value={restrictToCurrentUser && user ? String(user.id) : selectedAttorney}
               onChange={setSelectedAttorney}
               placeholder="Filter by user"
-              disabled={isAttorney}
+              disabled={restrictToCurrentUser}
             />
           </div>
 
@@ -433,9 +484,9 @@ export default function TimeSheetPage() {
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-700">Date From</label>
             <input
-              type="datetime-local"
+              type="date"
               className="w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
-              value={dateFrom}
+              value={dateFrom.includes("T") ? dateFrom.slice(0, 10) : dateFrom}
               onChange={(e) => setDateFrom(e.target.value)}
               disabled={fullPeriod}
             />
@@ -444,9 +495,9 @@ export default function TimeSheetPage() {
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-700">Date To</label>
             <input
-              type="datetime-local"
+              type="date"
               className="w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
-              value={dateTo}
+              value={dateTo.includes("T") ? dateTo.slice(0, 10) : dateTo}
               onChange={(e) => setDateTo(e.target.value)}
               disabled={fullPeriod}
             />
@@ -486,18 +537,63 @@ export default function TimeSheetPage() {
         ) : (
           <DataTable
             columns={columns as any}
-            rows={rows}
+            rows={sortedRows}
             visibleColumns={visibleColumns}
             onVisibleColumnsChange={setVisibleColumns}
+            renderHeader={({ column }) => {
+              if (column.key !== "date") return column.label;
+              return (
+                <span className="inline-flex items-center gap-1">
+                  {column.label}
+                  <span className="inline-flex flex-col leading-none">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDateSortOrder("asc");
+                      }}
+                      title="Sort ascending (oldest first)"
+                      className={`p-0.5 rounded hover:bg-zinc-200 ${dateSortOrder === "asc" ? "bg-zinc-200 text-zinc-900" : "text-zinc-400"}`}
+                      aria-label="Sort date ascending"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+                        <path d="M5 12l5-5 5 5H5z" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDateSortOrder("desc");
+                      }}
+                      title="Sort descending (newest first)"
+                      className={`p-0.5 rounded hover:bg-zinc-200 -mt-px ${dateSortOrder === "desc" ? "bg-zinc-200 text-zinc-900" : "text-zinc-400"}`}
+                      aria-label="Sort date descending"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+                        <path d="M15 8l-5 5-5-5h10z" />
+                      </svg>
+                    </button>
+                  </span>
+                </span>
+              );
+            }}
             renderCell={({ row, column }) => {
               if (column.key === ("actions" as any)) {
-                // For attorneys: only show actions for their own timesheets
-                // (This is already filtered, but adding safety check)
                 const timesheet = timesheets.find((t) => t.id === row.id);
                 const canEdit = !isAttorney || (isAttorney && user && timesheet && timesheet.userId === user.id);
+                const billed = timesheet ? isBilledStatus(timesheet.billingStatus ?? "") : false;
                 
                 if (!canEdit) {
                   return null;
+                }
+                
+                if (billed) {
+                  return (
+                    <span className="text-xs text-zinc-500" title="Billed timesheets cannot be edited or deleted">
+                      —
+                    </span>
+                  );
                 }
                 
                 return (
@@ -691,9 +787,9 @@ export default function TimeSheetPage() {
               <div className="space-y-1">
                 <label className="text-xs font-medium text-zinc-700">Date From</label>
                 <input
-                  type="datetime-local"
+                  type="date"
                   className="w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
-                  value={approvalDateFrom}
+                  value={approvalDateFrom.includes("T") ? approvalDateFrom.slice(0, 10) : approvalDateFrom}
                   onChange={(e) => setApprovalDateFrom(e.target.value)}
                   disabled={approvalFullPeriod}
                 />
@@ -702,9 +798,9 @@ export default function TimeSheetPage() {
               <div className="space-y-1">
                 <label className="text-xs font-medium text-zinc-700">Date To</label>
                 <input
-                  type="datetime-local"
+                  type="date"
                   className="w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
-                  value={approvalDateTo}
+                  value={approvalDateTo.includes("T") ? approvalDateTo.slice(0, 10) : approvalDateTo}
                   onChange={(e) => setApprovalDateTo(e.target.value)}
                   disabled={approvalFullPeriod}
                 />

@@ -40,10 +40,14 @@ export default function MainLayout({ children }: { children: ReactNode }) {
       ];
       
       if (restrictedPaths.some((path) => pathname.startsWith(path))) {
-        router.push("/main/timesheet");
+        router.push("/main/timesheet/new");
       }
     }
-  }, [user, pathname, router, isAttorney]);
+    // Lawyers only see Time Sheet Details page: redirect list to details
+    if (!canAccessAllTabs && user && pathname === "/main/timesheet") {
+      router.push("/main/timesheet/new");
+    }
+  }, [user, pathname, router, isAttorney, canAccessAllTabs]);
 
   const handleSignOut = () => {
     // Clear user data
@@ -51,12 +55,16 @@ export default function MainLayout({ children }: { children: ReactNode }) {
     router.push("/sign-in");
   };
 
-  // Filter navigation items based on user role
+  // Filter navigation items based on user role; lawyers only get TimeSheet → details page
   const navItems = canAccessAllTabs
     ? allNavItems
-    : isAttorney
-    ? allNavItems.filter((item) => item.name === "TimeSheet")
-    : allNavItems.filter((item) => item.name === "TimeSheet");
+    : allNavItems
+        .filter((item) => item.name === "TimeSheet")
+        .map((item) =>
+          item.name === "TimeSheet" && !canAccessAllTabs
+            ? { ...item, href: "/main/timesheet/new" }
+            : item
+        );
 
   return (
     <div className="min-h-screen bg-zinc-50 text-zinc-900">

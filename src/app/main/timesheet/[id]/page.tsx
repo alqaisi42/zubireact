@@ -47,8 +47,15 @@ const columns = [
 export default function TimeSheetDetailsPage() {
   const router = useRouter();
   const params = useParams();
-  const { user, isAttorney } = useUser();
+  const { user, isAttorney, canAccessAllTabs } = useUser();
+  const restrictToCurrentUser = !canAccessAllTabs;
   const id = params.id === "new" ? null : Number(params.id);
+
+  /** True when billing status is "Billed" (not "Not Billed" or "Unbilled"). */
+  function isBilledStatus(billingStatus: string): boolean {
+    const s = String(billingStatus || "").toLowerCase();
+    return s.includes("billed") && !s.includes("not") && !s.includes("un");
+  }
 
   const [timesheets, setTimesheets] = useState<TimeSheetRow[]>([]);
   const [attorneys, setAttorneys] = useState<AttorneyOption[]>([]);
@@ -63,7 +70,7 @@ export default function TimeSheetDetailsPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [form, setForm] = useState({
-    date: new Date().toISOString().slice(0, 16),
+    date: new Date().toISOString().slice(0, 10),
     attorneyId: "",
     clientId: "",
     matterId: "",
@@ -92,8 +99,8 @@ export default function TimeSheetDetailsPage() {
       loadTimeSheets();
       // Set default status to "Opened" for new timesheet
       setDefaultOpenedStatus();
-      // For attorneys: auto-set their user ID for new timesheets
-      if (isAttorney && user && !form.attorneyId) {
+      // For lawyers: auto-set their user ID for new timesheets
+      if (restrictToCurrentUser && user && !form.attorneyId) {
         setForm((f) => ({ ...f, attorneyId: String(user.id) }));
       }
     }
@@ -107,11 +114,14 @@ export default function TimeSheetDetailsPage() {
   }, [timeSheetStatuses, id]);
 
   useEffect(() => {
-    // For attorneys: auto-set their user ID when user is loaded (for new timesheets)
-    if (isAttorney && user && !id && !form.attorneyId) {
-      setForm((f) => ({ ...f, attorneyId: String(user.id) }));
+    // For lawyers: auto-set their user ID when user is loaded (for new timesheets) and load their timesheets
+    if (restrictToCurrentUser && user && !id) {
+      if (!form.attorneyId) {
+        setForm((f) => ({ ...f, attorneyId: String(user.id) }));
+      }
+      loadTimeSheets();
     }
-  }, [isAttorney, user, id]);
+  }, [restrictToCurrentUser, user?.id, id]);
 
   useEffect(() => {
     if (form.clientId) {
@@ -148,10 +158,9 @@ export default function TimeSheetDetailsPage() {
 
       let loadedAttorneys = attorneysData.attorneys || [];
       
-      // For attorneys: filter to show only themselves and auto-select
-      if (isAttorney && user) {
+      // For lawyers: filter to show only themselves and auto-select
+      if (restrictToCurrentUser && user) {
         loadedAttorneys = loadedAttorneys.filter((a: AttorneyOption) => a.code === user.id);
-        // Auto-select current user if not already set
         if (loadedAttorneys.length > 0 && !form.attorneyId) {
           setForm((f) => ({ ...f, attorneyId: String(user.id) }));
         }
@@ -176,20 +185,26 @@ export default function TimeSheetDetailsPage() {
       if (res.ok && data.timesheet) {
         const ts = data.timesheet as TimeSheetRow;
         
-        // For attorneys: check if they're trying to edit someone else's timesheet
-        if (isAttorney && user && ts.userId !== user.id) {
+        // For lawyers: block editing someone else's timesheet
+        if (restrictToCurrentUser && user && ts.userId !== user.id) {
           setError("You can only edit your own timesheets");
           router.push("/main/timesheet");
           return;
         }
+        // Billed timesheets cannot be edited
+        if (isBilledStatus(ts.billingStatus ?? "")) {
+          setError("This timesheet is billed and cannot be edited.");
+          router.push("/main/timesheet");
+          return;
+        }
         
-        // Convert date format from "YYYY-MM-DD HH:mm" to "YYYY-MM-DDTHH:mm" for datetime-local input
+        // Use date only (YYYY-MM-DD)
         const dateValue = ts.date 
-          ? ts.date.replace(" ", "T")
-          : new Date().toISOString().slice(0, 16);
+          ? ts.date.slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
         
-        // For attorneys: always set their own ID
-        const attorneyId = isAttorney && user ? String(user.id) : String(ts.userId ?? "");
+        // For lawyers: always show their own ID when editing
+        const attorneyId = restrictToCurrentUser && user ? String(user.id) : String(ts.userId ?? "");
         
         setForm({
           date: dateValue,
@@ -219,8 +234,12 @@ export default function TimeSheetDetailsPage() {
         if (!ts.cost || ts.cost === 0) {
           await handleGetUserCost(String(ts.userId ?? ""), String(ts.matterId ?? ""));
         }
+        await loadTimeSheets({
+          userId: String(ts.userId ?? ""),
+          clientId: String(ts.clientId ?? ""),
+          matterId: String(ts.matterId ?? ""),
+        });
       }
-      await loadTimeSheets();
     } catch (err) {
       console.error("Failed to load timesheet", err);
       setError("Failed to load timesheet");
@@ -243,13 +262,25 @@ export default function TimeSheetDetailsPage() {
     }
   }
 
-  async function loadTimeSheets() {
+  async function loadTimeSheets(overrides?: { userId?: string; clientId?: string; matterId?: string }) {
     try {
+      // Lawyers: only load timesheets for current user
+      if (restrictToCurrentUser && !user) {
+        setTimesheets([]);
+        return;
+      }
       setLoading(true);
       const params = new URLSearchParams();
-      if (form.attorneyId) params.append("userId", form.attorneyId);
-      if (form.clientId) params.append("clientId", form.clientId);
-      if (form.matterId) params.append("matterId", form.matterId);
+      const userId = overrides?.userId ?? form.attorneyId;
+      const clientId = overrides?.clientId ?? form.clientId;
+      const matterId = overrides?.matterId ?? form.matterId;
+      if (restrictToCurrentUser && user) {
+        params.append("userId", String(user.id));
+      } else if (userId) {
+        params.append("userId", userId);
+      }
+      if (clientId) params.append("clientId", clientId);
+      if (matterId) params.append("matterId", matterId);
 
       const res = await fetch(`/api/timesheets?${params.toString()}`);
       const data = await res.json();
@@ -438,12 +469,10 @@ export default function TimeSheetDetailsPage() {
         }
       }
 
-      // Convert date format from datetime-local to SQL Server format
-      let formattedDate = form.date;
-      if (form.date && form.date.includes("T")) {
-        // Convert from "YYYY-MM-DDTHH:mm" to "YYYY-MM-DD HH:mm:ss"
-        formattedDate = form.date.replace("T", " ") + ":00";
-      }
+      // Use date only: send as "YYYY-MM-DD 00:00:00" for SQL Server
+      const formattedDate = form.date && form.date.length >= 10
+        ? form.date.slice(0, 10) + " 00:00:00"
+        : form.date;
 
       const res = await fetch(url, {
         method,
@@ -539,8 +568,8 @@ export default function TimeSheetDetailsPage() {
 
   function handleClearFilters() {
     setForm({
-      date: new Date().toISOString().slice(0, 16),
-      attorneyId: "",
+      date: new Date().toISOString().slice(0, 10),
+      attorneyId: restrictToCurrentUser && user ? String(user.id) : "",
       clientId: "",
       matterId: "",
       activityId: "",
@@ -555,7 +584,11 @@ export default function TimeSheetDetailsPage() {
     });
     setClientName("");
     setMatters([]);
-    loadTimeSheets();
+    loadTimeSheets({
+      userId: restrictToCurrentUser && user ? String(user.id) : "",
+      clientId: "",
+      matterId: "",
+    });
   }
 
   const rows: TableRow[] = timesheets.map((ts) => ({
@@ -589,9 +622,10 @@ export default function TimeSheetDetailsPage() {
                 Time Sheet Date
               </label>
               <input
-                type="datetime-local"
+                type="date"
                 className="w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800 bg-zinc-50"
-                value={form.date}
+                value={form.date.slice(0, 10)}
+                onChange={(e) => setForm((f) => ({ ...f, date: e.target.value || f.date }))}
                 readOnly={isDateReadOnly}
                 required
               />
@@ -606,14 +640,37 @@ export default function TimeSheetDetailsPage() {
                   { value: "", label: "Select option" },
                   ...attorneys.map((a) => ({ value: String(a.code), label: a.name })),
                 ]}
-                value={form.attorneyId}
+                value={restrictToCurrentUser && user ? String(user.id) : form.attorneyId}
                 onChange={(value) => {
                   setForm((f) => ({ ...f, attorneyId: value }));
                   handleGetUserCost(value, form.matterId);
-                  loadTimeSheets();
+                  loadTimeSheets({ userId: value });
                 }}
                 placeholder="Select option"
-                disabled={isAttorney}
+                disabled={restrictToCurrentUser}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-zinc-700">Client name</label>
+              <SearchableSelect
+                options={[
+                  { value: "", label: "Select option" },
+                  ...clients.map((c) => ({ value: String(c.code), label: c.name })),
+                ]}
+                value={form.clientId}
+                onChange={(value) => {
+                  setForm((f) => ({ ...f, clientId: value, matterId: "" }));
+                  const client = clients.find((c) => String(c.code) === value);
+                  if (client) {
+                    setClientName(client.name);
+                  } else {
+                    setClientName("");
+                  }
+                  loadMatters(value ? Number(value) : undefined);
+                  loadTimeSheets({ clientId: value });
+                }}
+                placeholder="Select option"
               />
             </div>
 
@@ -631,7 +688,7 @@ export default function TimeSheetDetailsPage() {
                   if (form.attorneyId) {
                     handleGetUserCost(form.attorneyId, value);
                   }
-                  loadTimeSheets();
+                  loadTimeSheets({ matterId: value });
                 }}
                 placeholder="Select option"
                 disabled={!form.clientId}
@@ -657,38 +714,7 @@ export default function TimeSheetDetailsPage() {
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-xs font-medium text-zinc-700">Client name</label>
-              {id ? (
-                <input
-                  type="text"
-                  className="w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800 bg-zinc-50"
-                  value={clientName}
-                  readOnly
-                />
-              ) : (
-                <SearchableSelect
-                  options={[
-                    { value: "", label: "Select option" },
-                    ...clients.map((c) => ({ value: String(c.code), label: c.name })),
-                  ]}
-                  value={form.clientId}
-                  onChange={(value) => {
-                    setForm((f) => ({ ...f, clientId: value, matterId: "" }));
-                    const client = clients.find((c) => String(c.code) === value);
-                    if (client) {
-                      setClientName(client.name);
-                    } else {
-                      setClientName("");
-                    }
-                    loadMatters(value ? Number(value) : undefined);
-                    loadTimeSheets();
-                  }}
-                  placeholder="Select option"
-                />
-              )}
-            </div>
-
+            {canAccessAllTabs && (
             <div className="space-y-1">
               <label className="text-xs font-medium text-zinc-700">
                 Cost per hour
@@ -701,11 +727,12 @@ export default function TimeSheetDetailsPage() {
                 onChange={(e) => setForm((f) => ({ ...f, cost: e.target.value }))}
               />
             </div>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-1">
-              <label className="text-xs font-medium text-zinc-700">Label</label>
+              <label className="text-xs font-medium text-zinc-700">Descriptions</label>
               <textarea
                 className="w-full rounded border-2 border-red-600 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
                 rows={4}
@@ -758,6 +785,7 @@ export default function TimeSheetDetailsPage() {
             </div>
           </div>
 
+          {canAccessAllTabs && (
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-700">
               Time Sheet Status
@@ -778,6 +806,7 @@ export default function TimeSheetDetailsPage() {
               disabled={isAttorney}
             />
           </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button
@@ -787,13 +816,15 @@ export default function TimeSheetDetailsPage() {
             >
               Clear Filters
             </button>
-            <button
-              type="button"
-              className="rounded border border-zinc-300 px-4 py-2 text-sm text-zinc-700 hover:bg-zinc-50"
-              onClick={() => router.push("/main/timesheet")}
-            >
-              Back to Home
-            </button>
+            {canAccessAllTabs && (
+              <button
+                type="button"
+                className="rounded border border-zinc-300 px-4 py-2 text-sm text-zinc-700 hover:bg-zinc-50"
+                onClick={() => router.push("/main/timesheet")}
+              >
+                Back to Home
+              </button>
+            )}
             <button
               type="submit"
               disabled={isSubmitting}
@@ -808,6 +839,7 @@ export default function TimeSheetDetailsPage() {
           <p className="text-sm text-red-700">{error}</p>
         )}
 
+        {canAccessAllTabs && (
         <div className="border-t border-zinc-200 pt-4">
           <h2 className="text-base font-semibold text-zinc-900 mb-3">Time Sheets</h2>
           {loading ? (
@@ -818,7 +850,10 @@ export default function TimeSheetDetailsPage() {
               rows={rows}
               pageSize={20}
               onRowClick={async (row) => {
-                // Load timesheet data and fill form when row is clicked
+                if (isBilledStatus(String(row.billingStatus ?? ""))) {
+                  setError("This timesheet is billed and cannot be edited.");
+                  return;
+                }
                 try {
                   setLoading(true);
                   setError(null);
@@ -826,9 +861,14 @@ export default function TimeSheetDetailsPage() {
                   const data = await res.json();
                   if (res.ok && data.timesheet) {
                     const ts = data.timesheet as TimeSheetRow;
+                    if (isBilledStatus(ts.billingStatus ?? "")) {
+                      setError("This timesheet is billed and cannot be edited.");
+                      setLoading(false);
+                      return;
+                    }
                     const dateValue = ts.date 
-                      ? ts.date.replace(" ", "T")
-                      : new Date().toISOString().slice(0, 16);
+                      ? ts.date.slice(0, 10)
+                      : new Date().toISOString().slice(0, 10);
                     
                     setForm({
                       date: dateValue,
@@ -870,6 +910,7 @@ export default function TimeSheetDetailsPage() {
             />
           )}
         </div>
+        )}
       </div>
     </section>
   );

@@ -234,8 +234,401 @@ export default function InvoiceEditPage() {
     }
   }
 
+  async function drawInvoicePages(
+    doc: jsPDF,
+    opts: {
+      pageWidth: number;
+      pageHeight: number;
+      leftMargin: number;
+      dataToUse: { invoiceNumber: string; invoiceDate: string; selectedTimesheetIds: Set<number>; expenses: Expense[] };
+      cost: number;
+      invoiceHeader: InvoiceHeader | null;
+    }
+  ) {
+    const { pageWidth, pageHeight, leftMargin, dataToUse, cost, invoiceHeader } = opts;
+    let currentY = 40;
+    const logoUrl =
+      "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQT1HMG_DmBNIESLwXHdz6xlxrsge8z-PNXaw&s";
+    try {
+      const logoBase64 = await imageToBase64(logoUrl);
+      if (logoBase64) {
+        const img = document.createElement("img");
+        img.src = logoBase64;
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => {
+            const maxWidth = 100;
+            const maxHeight = 60;
+            let logoWidth = img.naturalWidth;
+            let logoHeight = img.naturalHeight;
+            const widthRatio = maxWidth / logoWidth;
+            const heightRatio = maxHeight / logoHeight;
+            const ratio = Math.min(widthRatio, heightRatio, 1);
+            logoWidth = logoWidth * ratio;
+            logoHeight = logoHeight * ratio;
+            const xPosition = pageWidth - logoWidth - leftMargin;
+            doc.addImage(logoBase64, "PNG", xPosition, currentY, logoWidth, logoHeight);
+            resolve();
+          };
+          img.onerror = reject;
+        });
+      }
+    } catch {
+      try {
+        const logoBase64 = await imageToBase64(logoUrl);
+        if (logoBase64) {
+          doc.addImage(logoBase64, "PNG", pageWidth - 100 - leftMargin, currentY, 100, 60);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    currentY = 100;
+    doc.setFontSize(11);
+    doc.setFont("Helvetica", "bold");
+    const title = "Note of Professional Charges";
+    const titleWidth = doc.getTextWidth(title);
+    const titleX = (pageWidth - titleWidth) / 2;
+    doc.text(title, titleX, currentY);
+    doc.setLineWidth(0.5);
+    doc.line(titleX, currentY + 3, titleX + titleWidth, currentY + 3);
+
+    currentY = 130;
+    doc.setFontSize(11);
+    const midX = 150;
+    const clientDetails = [
+      { label: "Client:", value: invoiceHeader?.ClientName || "-" },
+      { label: "File No.:", value: invoiceHeader?.MatterCode || "-" },
+      { label: "Invoice No.:", value: dataToUse.invoiceNumber || "-" },
+      { label: "Re:", value: invoiceHeader?.MatterName || "-" },
+      {
+        label: "Date:",
+        value: dataToUse.invoiceDate ? new Date(dataToUse.invoiceDate).toLocaleDateString("en-GB") : new Date().toLocaleDateString("en-GB"),
+      },
+    ];
+    clientDetails.forEach((item, i) => {
+      doc.setFont("Helvetica", "bold");
+      doc.text(item.label, leftMargin, currentY + i * 20);
+      doc.setFont("Helvetica", "normal");
+      doc.text(item.value || "-", midX, currentY + i * 20);
+    });
+
+    currentY = currentY + clientDetails.length * 20 + 20;
+    doc.setFont("Helvetica", "bold");
+    doc.setFontSize(11);
+    const headerHeight = 20;
+    const col1Width = 350;
+    const col2Width = 200;
+    const tableWidth = col1Width + col2Width;
+    const tableStartX = (pageWidth - tableWidth) / 2;
+    const padding = 8;
+
+    doc.setFillColor(230, 230, 230);
+    doc.rect(tableStartX, currentY, tableWidth, headerHeight, "F");
+    doc.setDrawColor(0, 0, 0);
+    doc.rect(tableStartX, currentY, tableWidth, headerHeight);
+    const descHeaderText = "Description";
+    const descHeaderWidth = doc.getTextWidth(descHeaderText);
+    const descHeaderX = tableStartX + (col1Width - descHeaderWidth) / 2;
+    doc.text(descHeaderText, descHeaderX, currentY + 14);
+    const amountHeaderText = "Amount in U.S. Dollars";
+    const amountHeaderLines = doc.splitTextToSize(amountHeaderText, col2Width - padding * 2);
+    const amountHeaderWidth = doc.getTextWidth(amountHeaderLines[0]);
+    const amountHeaderX = tableStartX + col1Width + (col2Width - amountHeaderWidth) / 2;
+    const amountHeaderY = currentY + (amountHeaderLines.length === 1 ? 14 : 10);
+    doc.text(amountHeaderLines, amountHeaderX, amountHeaderY);
+    doc.line(tableStartX + col1Width, currentY, tableStartX + col1Width, currentY + headerHeight);
+
+    currentY += headerHeight;
+    doc.setFont("Helvetica", "normal");
+    const bodyHeight = 20;
+    doc.rect(tableStartX, currentY, tableWidth, bodyHeight);
+    doc.line(tableStartX + col1Width, currentY, tableStartX + col1Width, currentY + bodyHeight);
+    const descText = "Professional Charges (as per attached breakdown)";
+    const descLines = doc.splitTextToSize(descText, col1Width - padding * 2);
+    doc.text(descLines, tableStartX + padding, currentY + 14);
+    const bodyAmountText = cost.toFixed(2);
+    const bodyAmountWidth = doc.getTextWidth(bodyAmountText);
+    const bodyAmountX = tableStartX + col1Width + col2Width - padding - bodyAmountWidth;
+    doc.text(bodyAmountText, bodyAmountX, currentY + 14);
+
+    currentY += bodyHeight;
+    doc.setFillColor(180, 180, 180);
+    doc.rect(tableStartX, currentY, tableWidth, headerHeight, "F");
+    doc.setDrawColor(0, 0, 0);
+    doc.rect(tableStartX, currentY, tableWidth, headerHeight);
+    doc.line(tableStartX + col1Width, currentY, tableStartX + col1Width, currentY + headerHeight);
+    doc.setFont("Helvetica", "bold");
+    doc.text("Total", tableStartX + padding, currentY + 14);
+    const totalAmountText = cost.toFixed(2);
+    const totalAmountWidth = doc.getTextWidth(totalAmountText);
+    const totalAmountX = tableStartX + col1Width + col2Width - padding - totalAmountWidth;
+    doc.text(totalAmountText, totalAmountX, currentY + 14);
+
+    currentY = currentY + headerHeight + 30;
+    doc.setFont("Times New Roman", "bold");
+    doc.setFontSize(14);
+    const amountInWords = convertAmountToWords(cost);
+    doc.text("Total Amount Due:", leftMargin, currentY);
+    doc.setFont("Times New Roman", "normal");
+    const amountLines = doc.splitTextToSize(amountInWords, pageWidth - leftMargin - 150 - 40);
+    doc.text(amountLines, leftMargin + 150, currentY);
+
+    currentY += 40;
+    doc.setFont("Times New Roman", "bold");
+    doc.setFontSize(14);
+    doc.text("Method of Payment:", leftMargin, currentY);
+    currentY += 20;
+    doc.setFont("Times New Roman", "normal");
+    doc.setFontSize(14);
+    const paymentText = [
+      "Kindly arrange for the transfer of the amount to our bank account with the Capital",
+      "Bank of Jordan with the following particulars:",
+      "",
+      "ACCOUNT NAME: ALI SHARIF ZU'BI ADVOCATES & LEGAL CONSULTANTS",
+      "ACCOUNT NO.: 02103/224332/00",
+      "CAPITAL BANK OF JORDAN",
+      "SWIFT CODE : EFBKJOAM",
+      "",
+      "                 CORRESPONDING BANK:",
+      "                 BANK OF NEW YORK",
+      "                 HEAD OFFICE",
+      "                 48 WALL STREET",
+      "                 NEW YORK, NEW YORK 10286",
+      "                 ACC. NO. 8900331305",
+      "                 Swift Code: IRVTUS3N",
+      "                 ABA No. 021000018",
+      "",
+      "(PLEASE INSERT COMPANY NAME AND INVOICE NUMBER FOR IDENTIFICATION PURPOSES)",
+    ];
+    const boldLines = new Set([
+      "ACCOUNT NAME: ALI SHARIF ZU'BI ADVOCATES & LEGAL CONSULTANTS",
+      "ACCOUNT NO.: 02103/224332/00",
+      "CAPITAL BANK OF JORDAN",
+      "SWIFT CODE : EFBKJOAM",
+      "                 CORRESPONDING BANK:",
+      "(PLEASE INSERT COMPANY NAME AND INVOICE NUMBER FOR IDENTIFICATION PURPOSES)",
+    ]);
+    const lineSpacing = 18;
+    const maxTextWidth = pageWidth - leftMargin - 40;
+    paymentText.forEach((line) => {
+      if (currentY > pageHeight - 40) {
+        doc.addPage();
+        currentY = 40;
+      }
+      const isBold = boldLines.has(line.trim());
+      doc.setFont("Times New Roman", isBold ? "bold" : "normal");
+      const textLines = doc.splitTextToSize(line, maxTextWidth);
+      textLines.forEach((textLine: string, index: number) => {
+        if (currentY > pageHeight - 40) {
+          doc.addPage();
+          currentY = 40;
+        }
+        doc.text(textLine, leftMargin, currentY);
+        if (index < textLines.length - 1) {
+          currentY += lineSpacing;
+        }
+      });
+      currentY += lineSpacing;
+    });
+  }
+
+  async function drawBreakdownPages(
+    doc: jsPDF,
+    opts: {
+      pageWidth: number;
+      pageHeight: number;
+      leftMargin: number;
+      selectedTimesheets: TimesheetRow[];
+      invoiceHeader: InvoiceHeader | null;
+    }
+  ) {
+    const { pageWidth, pageHeight, leftMargin, selectedTimesheets, invoiceHeader } = opts;
+    let currentY = 40;
+    const logoUrl =
+      "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQT1HMG_DmBNIESLwXHdz6xlxrsge8z-PNXaw&s";
+    let logoHeight = 80;
+    try {
+      const logoBase64 = await imageToBase64(logoUrl);
+      if (logoBase64) {
+        const img = document.createElement("img");
+        img.src = logoBase64;
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => {
+            const maxWidth = 120;
+            const maxHeight = 80;
+            let logoWidth = img.naturalWidth;
+            let calculatedLogoHeight = img.naturalHeight;
+            const widthRatio = maxWidth / logoWidth;
+            const heightRatio = maxHeight / calculatedLogoHeight;
+            const ratio = Math.min(widthRatio, heightRatio, 1);
+            logoWidth = logoWidth * ratio;
+            calculatedLogoHeight = calculatedLogoHeight * ratio;
+            logoHeight = calculatedLogoHeight;
+            doc.addImage(logoBase64, "PNG", leftMargin, currentY, logoWidth, calculatedLogoHeight);
+            resolve();
+          };
+          img.onerror = reject;
+        });
+      }
+    } catch {
+      try {
+        const logoBase64 = await imageToBase64(logoUrl);
+        if (logoBase64) {
+          doc.addImage(logoBase64, "PNG", leftMargin, currentY, 120, 80);
+          logoHeight = 80;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    currentY = currentY + logoHeight + 50;
+    doc.setFontSize(11);
+    doc.setFont("Times", "bold");
+    const title = "Breakdown of Professional Charges";
+    const titleWidth = doc.getTextWidth(title);
+    const titleX = (pageWidth - titleWidth) / 2;
+    doc.text(title, titleX, currentY);
+    doc.setLineWidth(0.5);
+    doc.line(titleX, currentY + 3, titleX + titleWidth, currentY + 3);
+
+    const headers = ["Date", "Description", "Lawyer", "Rate in $", "Hours", "Total"];
+    const colWidths = [80, 120, 80, 70, 50, 70];
+    const padding = 8;
+    const totalWidth = colWidths.reduce((a, b) => a + b, 0);
+    const startX = (pageWidth - totalWidth) / 2;
+
+    currentY = currentY + 40;
+    doc.setFontSize(10);
+    doc.setFont("Times", "bold");
+    const clientLabelWidth = doc.getTextWidth("Client :");
+    const matterLabelWidth = doc.getTextWidth("Matter :");
+    const matterNoLabelWidth = doc.getTextWidth("Matter No. :");
+    const maxLabelWidth = Math.max(clientLabelWidth, matterLabelWidth, matterNoLabelWidth);
+    const labelStartX = startX;
+    const valueOffset = maxLabelWidth + 20;
+
+    doc.setFont("Times", "bold");
+    doc.text("Client :", labelStartX, currentY);
+    doc.setFont("Times", "normal");
+    doc.text(`${invoiceHeader?.ClientName || "-"}`, labelStartX + valueOffset, currentY);
+    currentY = currentY + 15;
+    doc.setFont("Times", "bold");
+    doc.text("Matter :", labelStartX, currentY);
+    doc.setFont("Times", "normal");
+    doc.text(`${invoiceHeader?.MatterName || "-"}`, labelStartX + valueOffset, currentY);
+    currentY = currentY + 15;
+    doc.setFont("Times", "bold");
+    doc.text("Matter No. :", labelStartX, currentY);
+    doc.setFont("Times", "normal");
+    doc.text(`${invoiceHeader?.MatterCode || "-"}`, labelStartX + valueOffset, currentY);
+
+    currentY = currentY + 30;
+    doc.setFont("Times", "bold");
+    doc.setFontSize(10);
+    const headerRowHeight = 20;
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(2);
+    doc.rect(startX, currentY, totalWidth, headerRowHeight);
+    doc.setLineWidth(1);
+    let x = startX;
+    headers.forEach((h, i) => {
+      if (i > 0) {
+        doc.line(x, currentY, x, currentY + headerRowHeight);
+      }
+      x += colWidths[i];
+    });
+    const lineHeight = 12;
+    const centerCols = new Set([0, 3, 4, 5]);
+    x = startX;
+    headers.forEach((h, i) => {
+      const headerLines = doc.splitTextToSize(h, colWidths[i] - padding * 2);
+      const lines = Array.isArray(headerLines) ? headerLines : [headerLines];
+      const blockHeight = lines.length * lineHeight;
+      const vertOffset = Math.max(0, (headerRowHeight - blockHeight) / 2);
+      const cellCenterX = x + colWidths[i] / 2;
+      lines.forEach((line: string, lineIdx: number) => {
+        const y = currentY + vertOffset + lineHeight + lineIdx * lineHeight;
+        if (centerCols.has(i)) doc.text(line, cellCenterX, y, { align: "center" });
+        else doc.text(line, x + padding, y);
+      });
+      x += colWidths[i];
+    });
+
+    currentY += 20;
+    doc.setFont("Times", "normal");
+    doc.setFontSize(10);
+    let calculatedTotalCost = 0;
+    let calculatedTotalDuration = 0;
+
+    for (const row of selectedTimesheets) {
+      if (currentY > pageHeight - 80) {
+        doc.addPage();
+        currentY = 40;
+      }
+      const date = row.TimeSheet_Date
+        ? new Date(row.TimeSheet_Date).toLocaleDateString("en-GB")
+        : "";
+      const desc = row.TimeSheet_Comments || "";
+      const lawyer = row.Users_DisplayName || "";
+      const rate = Number(row.DailyRating) || 0;
+      const hours = Number(row.TimeSheet_TimeDuration) || 0;
+      const cost = row.Cost !== undefined ? Number(row.Cost) : rate * hours;
+      calculatedTotalCost += cost;
+      calculatedTotalDuration += hours;
+      const rowData = [date, desc, lawyer, rate.toFixed(2), hours.toFixed(2), cost.toFixed(2)];
+      const lineHeights = rowData.map((cell, i) =>
+        doc.splitTextToSize(cell.toString(), colWidths[i] - padding * 2).length
+      );
+      const maxLines = Math.max(...lineHeights);
+      const rowHeight = maxLines * 12 + padding;
+      x = startX;
+      rowData.forEach((cell, i) => {
+        const lines = doc.splitTextToSize(cell.toString(), colWidths[i] - padding * 2);
+        doc.rect(x, currentY, colWidths[i], rowHeight);
+        const blockHeight = lines.length * 12;
+        const vertOffset = Math.max(0, (rowHeight - blockHeight) / 2);
+        const cellCenterX = x + colWidths[i] / 2;
+        lines.forEach((line: string, lineIndex: number) => {
+          const y = currentY + vertOffset + 12 + lineIndex * 12;
+          if (centerCols.has(i)) doc.text(line, cellCenterX, y, { align: "center" });
+          else doc.text(line, x + padding, y);
+        });
+        x += colWidths[i];
+      });
+      currentY += rowHeight;
+    }
+
+    if (currentY > pageHeight - 60) {
+      doc.addPage();
+      currentY = 40;
+    }
+    doc.setFont("Times", "bold");
+    const totalRowHeight = 25;
+    const mergedLeftWidth = colWidths.slice(0, 4).reduce((a, b) => a + b, 0);
+    const hoursColStartX = startX + mergedLeftWidth;
+    const totalColStartX = hoursColStartX + colWidths[4];
+    doc.setFillColor(229, 229, 229);
+    doc.rect(hoursColStartX, currentY, colWidths[4], totalRowHeight, "F");
+    doc.rect(totalColStartX, currentY, colWidths[5], totalRowHeight, "F");
+    doc.setDrawColor(0, 0, 0);
+    doc.setLineWidth(2);
+    const hoursAndTotalWidth = colWidths[4] + colWidths[5];
+    doc.line(hoursColStartX, currentY, hoursColStartX, currentY + totalRowHeight);
+    doc.line(hoursColStartX, currentY, hoursColStartX + hoursAndTotalWidth, currentY);
+    doc.line(hoursColStartX + hoursAndTotalWidth, currentY, hoursColStartX + hoursAndTotalWidth, currentY + totalRowHeight);
+    doc.line(hoursColStartX, currentY + totalRowHeight, hoursColStartX + hoursAndTotalWidth, currentY + totalRowHeight);
+    doc.setLineWidth(1);
+    doc.line(totalColStartX, currentY, totalColStartX, currentY + totalRowHeight);
+    doc.setTextColor(0, 0, 0);
+    const totalVertOffset = Math.max(0, (totalRowHeight - 12) / 2);
+    doc.text("Total", hoursColStartX + colWidths[4] / 2, currentY + totalVertOffset + 12, { align: "center" });
+    const totalText = calculatedTotalCost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    doc.text(totalText, totalColStartX + colWidths[5] / 2, currentY + totalVertOffset + 12, { align: "center" });
+  }
+
   async function generateInvoicePDF() {
-    // Use original data if there are unsaved changes, otherwise use current data
     let dataToUse: {
       invoiceNumber: string;
       invoiceDate: string;
@@ -246,10 +639,7 @@ export default function InvoiceEditPage() {
     let costToUse: number;
 
     if (hasUnsavedChanges && originalData) {
-      // Use original data
       dataToUse = originalData;
-      
-      // Calculate total cost from original data
       const originalTimesheets = includedTimesheets.filter((ts) =>
         originalData.selectedTimesheetIds.has(ts.TimesheetID)
       );
@@ -263,7 +653,6 @@ export default function InvoiceEditPage() {
       );
       costToUse = originalTimesheetCost + originalExpensesCost - (originalData.discount || 0);
     } else {
-      // Use current data
       dataToUse = {
         invoiceNumber,
         invoiceDate,
@@ -276,273 +665,39 @@ export default function InvoiceEditPage() {
 
     const cost = costToUse;
     try {
-      // Create PDF document
       const doc = new jsPDF("p", "pt", "a4");
       const pageWidth = doc.internal.pageSize.getWidth();
       const pageHeight = doc.internal.pageSize.getHeight();
       const leftMargin = 40;
-      let currentY = 40;
 
-      // Add logo in top right - maintain aspect ratio
-      const logoUrl =
-        "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQT1HMG_DmBNIESLwXHdz6xlxrsge8z-PNXaw&s";
-      try {
-        const logoBase64 = await imageToBase64(logoUrl);
-        if (logoBase64) {
-          // Create an image element to get actual dimensions
-          const img = document.createElement("img");
-          img.src = logoBase64;
-          
-          await new Promise<void>((resolve, reject) => {
-            img.onload = () => {
-              // Calculate dimensions maintaining aspect ratio
-              const maxWidth = 100;
-              const maxHeight = 60;
-              let logoWidth = img.naturalWidth;
-              let logoHeight = img.naturalHeight;
-              
-              // Scale down if needed while maintaining aspect ratio
-              const widthRatio = maxWidth / logoWidth;
-              const heightRatio = maxHeight / logoHeight;
-              const ratio = Math.min(widthRatio, heightRatio, 1); // Don't scale up
-              
-              logoWidth = logoWidth * ratio;
-              logoHeight = logoHeight * ratio;
-              
-              const xPosition = pageWidth - logoWidth - leftMargin;
-              const logoY = currentY;
-              doc.addImage(logoBase64, "PNG", xPosition, logoY, logoWidth, logoHeight);
-              resolve();
-            };
-            img.onerror = reject;
-          });
-        }
-      } catch (error) {
-        console.error("Error loading logo:", error);
-        // Fallback to fixed size if image loading fails
-        try {
-          const logoBase64 = await imageToBase64(logoUrl);
-          if (logoBase64) {
-            doc.addImage(logoBase64, "PNG", pageWidth - 100 - leftMargin, currentY, 100, 60);
-          }
-        } catch (fallbackError) {
-          console.error("Fallback logo loading also failed:", fallbackError);
-        }
+      await drawInvoicePages(doc, {
+        pageWidth,
+        pageHeight,
+        leftMargin,
+        dataToUse,
+        cost,
+        invoiceHeader,
+      });
+
+      doc.addPage();
+      const selectedTimesheetsForBreakdown = includedTimesheets.filter((ts) =>
+        dataToUse.selectedTimesheetIds.has(ts.TimesheetID)
+      );
+      if (selectedTimesheetsForBreakdown.length > 0) {
+        await drawBreakdownPages(doc, {
+          pageWidth,
+          pageHeight,
+          leftMargin,
+          selectedTimesheets: selectedTimesheetsForBreakdown,
+          invoiceHeader,
+        });
       }
 
-      // Title: "Note of Professional Charges" (centered, bold, with underline) - below logo
-      currentY = 100; // Position title below logo
-      doc.setFontSize(11);
-      doc.setFont("Helvetica", "bold");
-      const title = "Note of Professional Charges";
-      const titleWidth = doc.getTextWidth(title);
-      const titleX = (pageWidth - titleWidth) / 2;
-      doc.text(title, titleX, currentY);
-      // Underline
-      doc.setLineWidth(0.5);
-      doc.line(titleX, currentY + 3, titleX + titleWidth, currentY + 3);
-
-      // Client Details Section
-      currentY = 130;
-      doc.setFontSize(11);
-      const midX = 150;
-
-      const clientDetails = [
-        {
-          label: "Client:",
-          value: invoiceHeader?.ClientName || "-",
-        },
-        {
-          label: "File No.:",
-          value: invoiceHeader?.MatterCode || "-",
-        },
-        {
-          label: "Invoice No.:",
-          value: dataToUse.invoiceNumber || "-",
-        },
-        {
-          label: "Re:",
-          value: invoiceHeader?.MatterName || "-",
-        },
-        {
-          label: "Date:",
-          value: dataToUse.invoiceDate ? new Date(dataToUse.invoiceDate).toLocaleDateString("en-GB") : new Date().toLocaleDateString("en-GB"),
-        },
-      ];
-
-      clientDetails.forEach((item, i) => {
-        doc.setFont("Helvetica", "bold");
-        doc.text(item.label, leftMargin, currentY + i * 20);
-        doc.setFont("Helvetica", "normal");
-        doc.text(item.value || "-", midX, currentY + i * 20);
-      });
-
-      // Charges Summary Table
-      currentY = currentY + clientDetails.length * 20 + 20;
-      const tableStartY = currentY;
-
-      // Table headers
-      doc.setFont("Helvetica", "bold");
-      doc.setFontSize(11);
-      const headerHeight = 20;
-      const col1Width = 350;
-      const col2Width = 200; // Increased width to accommodate "Amount in U.S. Dollars"
-      const tableWidth = col1Width + col2Width;
-      const tableStartX = (pageWidth - tableWidth) / 2;
-      const padding = 8;
-
-      // Header row (light gray background)
-      doc.setFillColor(230, 230, 230);
-      doc.rect(tableStartX, currentY, tableWidth, headerHeight, "F");
-      doc.setDrawColor(0, 0, 0);
-      doc.rect(tableStartX, currentY, tableWidth, headerHeight);
-
-      // Header text (centered within each column)
-      const descHeaderText = "Description";
-      const descHeaderWidth = doc.getTextWidth(descHeaderText);
-      const descHeaderX = tableStartX + (col1Width - descHeaderWidth) / 2;
-      doc.text(descHeaderText, descHeaderX, currentY + 14);
-      
-      // Split "Amount in U.S. Dollars" if needed to fit in column
-      const amountHeaderText = "Amount in U.S. Dollars";
-      const amountHeaderLines = doc.splitTextToSize(amountHeaderText, col2Width - padding * 2);
-      const amountHeaderWidth = doc.getTextWidth(amountHeaderLines[0]);
-      const amountHeaderX = tableStartX + col1Width + (col2Width - amountHeaderWidth) / 2;
-      const amountHeaderY = currentY + (amountHeaderLines.length === 1 ? 14 : 10);
-      doc.text(amountHeaderLines, amountHeaderX, amountHeaderY);
-
-      // Draw vertical line
-      doc.line(
-        tableStartX + col1Width,
-        currentY,
-        tableStartX + col1Width,
-        currentY + headerHeight
-      );
-
-      // Body row
-      currentY += headerHeight;
-      doc.setFont("Helvetica", "normal");
-      const bodyHeight = 20;
-      doc.rect(tableStartX, currentY, tableWidth, bodyHeight);
-      doc.line(
-        tableStartX + col1Width,
-        currentY,
-        tableStartX + col1Width,
-        currentY + bodyHeight
-      );
-
-      // Description text (left-aligned with padding)
-      const descText = "Professional Charges (as per attached breakdown)";
-      const descLines = doc.splitTextToSize(descText, col1Width - padding * 2);
-      doc.text(descLines, tableStartX + padding, currentY + 14);
-      
-      // Amount text (right-aligned within second column)
-      const bodyAmountText = cost.toFixed(2);
-      const bodyAmountWidth = doc.getTextWidth(bodyAmountText);
-      const bodyAmountX = tableStartX + col1Width + col2Width - padding - bodyAmountWidth;
-      doc.text(bodyAmountText, bodyAmountX, currentY + 14);
-
-      // Total row (darker gray background)
-      currentY += bodyHeight;
-      doc.setFillColor(180, 180, 180);
-      doc.rect(tableStartX, currentY, tableWidth, headerHeight, "F");
-      doc.setDrawColor(0, 0, 0);
-      doc.rect(tableStartX, currentY, tableWidth, headerHeight);
-      doc.line(
-        tableStartX + col1Width,
-        currentY,
-        tableStartX + col1Width,
-        currentY + headerHeight
-      );
-
-      doc.setFont("Helvetica", "bold");
-      doc.text("Total", tableStartX + padding, currentY + 14);
-      const totalAmountText = cost.toFixed(2);
-      const totalAmountWidth = doc.getTextWidth(totalAmountText);
-      const totalAmountX = tableStartX + col1Width + col2Width - padding - totalAmountWidth;
-      doc.text(totalAmountText, totalAmountX, currentY + 14);
-
-      // Total Amount Due in Words
-      currentY = currentY + headerHeight + 30;
-      doc.setFont("Times New Roman", "bold");
-      doc.setFontSize(14);
-      const amountInWords = convertAmountToWords(cost);
-      doc.text("Total Amount Due:", leftMargin, currentY);
-      doc.setFont("Times New Roman", "normal");
-      // Split long text to prevent overflow
-      const amountLines = doc.splitTextToSize(amountInWords, pageWidth - leftMargin - 150 - 40);
-      doc.text(amountLines, leftMargin + 150, currentY);
-
-      // Method of Payment Section
-      currentY += 40;
-      doc.setFont("Times New Roman", "bold");
-      doc.setFontSize(14);
-      doc.text("Method of Payment:", leftMargin, currentY);
-
-      currentY += 20;
-      doc.setFont("Times New Roman", "normal");
-      doc.setFontSize(14);
-      const paymentText = [
-        "Kindly arrange for the transfer of the amount to our bank account with the Capital",
-        "Bank of Jordan with the following particulars:",
-        "",
-        "ACCOUNT NAME: ALI SHARIF ZU'BI ADVOCATES & LEGAL CONSULTANTS",
-        "ACCOUNT NO.: 02103/224332/00",
-        "CAPITAL BANK OF JORDAN",
-        "SWIFT CODE : EFBKJOAM",
-        "",
-        "                 CORRESPONDING BANK:",
-        "                 BANK OF NEW YORK",
-        "                 HEAD OFFICE",
-        "                 48 WALL STREET",
-        "                 NEW YORK, NEW YORK 10286",
-        "                 ACC. NO. 8900331305",
-        "                 Swift Code: IRVTUS3N",
-        "                 ABA No. 021000018",
-        "",
-        "(PLEASE INSERT COMPANY NAME AND INVOICE NUMBER FOR IDENTIFICATION PURPOSES)",
-      ];
-
-      const boldLines = new Set([
-        "ACCOUNT NAME: ALI SHARIF ZU'BI ADVOCATES & LEGAL CONSULTANTS",
-        "ACCOUNT NO.: 02103/224332/00",
-        "CAPITAL BANK OF JORDAN",
-        "SWIFT CODE : EFBKJOAM",
-        "                 CORRESPONDING BANK:",
-        "(PLEASE INSERT COMPANY NAME AND INVOICE NUMBER FOR IDENTIFICATION PURPOSES)",
-      ]);
-
-      const lineSpacing = 18;
-      const maxTextWidth = pageWidth - leftMargin - 40; // Leave margin on right
-      paymentText.forEach((line) => {
-        if (currentY > pageHeight - 40) {
-          doc.addPage();
-          currentY = 40;
-        }
-
-        const isBold = boldLines.has(line.trim());
-        doc.setFont("Times New Roman", isBold ? "bold" : "normal");
-        // Split long lines to prevent text cutoff
-        const textLines = doc.splitTextToSize(line, maxTextWidth);
-        textLines.forEach((textLine: string, index: number) => {
-          if (currentY > pageHeight - 40) {
-            doc.addPage();
-            currentY = 40;
-          }
-          doc.text(textLine, leftMargin, currentY);
-          if (index < textLines.length - 1) {
-            currentY += lineSpacing;
-          }
-        });
-        currentY += lineSpacing;
-      });
-
-      // Save PDF
       doc.save(`Invoice_${dataToUse.invoiceNumber}.pdf`);
-      alert("Invoice PDF generated successfully!");
-    } catch (error: any) {
+      alert("Invoice and breakdown PDF generated successfully!");
+    } catch (error: unknown) {
       console.error("Error generating invoice PDF:", error);
-      alert(`Error generating PDF: ${error?.message || "Unknown error"}`);
+      alert(`Error generating PDF: ${error instanceof Error ? error.message : "Unknown error"}`);
     }
   }
 
@@ -702,11 +857,21 @@ export default function InvoiceEditPage() {
         x += colWidths[i];
       });
       
-      // Draw header text
+      // Draw header text: Date, Rate in $, Hours, Total = center horizontal + vertical; others as is
+      const lineHeight = 12;
+      const centerCols = new Set([0, 3, 4, 5]);
       x = startX;
       headers.forEach((h, i) => {
         const headerLines = doc.splitTextToSize(h, colWidths[i] - padding * 2);
-        doc.text(headerLines, x + padding, currentY + 14);
+        const lines = Array.isArray(headerLines) ? headerLines : [headerLines];
+        const blockHeight = lines.length * lineHeight;
+        const vertOffset = Math.max(0, (headerRowHeight - blockHeight) / 2);
+        const cellCenterX = x + colWidths[i] / 2;
+        lines.forEach((line: string, lineIdx: number) => {
+          const y = currentY + vertOffset + lineHeight + lineIdx * lineHeight;
+          if (centerCols.has(i)) doc.text(line, cellCenterX, y, { align: "center" });
+          else doc.text(line, x + padding, y);
+        });
         x += colWidths[i];
       });
 
@@ -740,7 +905,7 @@ export default function InvoiceEditPage() {
         calculatedTotalCost += cost;
         calculatedTotalDuration += hours;
 
-        const rowData = [date, desc, lawyer, rate.toFixed(2), hours.toFixed(1), cost.toFixed(2)];
+        const rowData = [date, desc, lawyer, rate.toFixed(2), hours.toFixed(2), cost.toFixed(2)];
 
         // Calculate height for wrapped text
         const lineHeights = rowData.map((cell, i) => {
@@ -760,9 +925,13 @@ export default function InvoiceEditPage() {
             colWidths[i] - padding * 2
           );
           doc.rect(x, currentY, colWidths[i], rowHeight);
-          // Print each line separately to ensure proper multi-line wrapping
+          const blockHeight = lines.length * 12;
+          const vertOffset = Math.max(0, (rowHeight - blockHeight) / 2);
+          const cellCenterX = x + colWidths[i] / 2;
           lines.forEach((line: string, lineIndex: number) => {
-            doc.text(line, x + padding, currentY + 12 + (lineIndex * 12));
+            const y = currentY + vertOffset + 12 + (lineIndex * 12);
+            if (centerCols.has(i)) doc.text(line, cellCenterX, y, { align: "center" });
+            else doc.text(line, x + padding, y);
           });
           x += colWidths[i];
         });
@@ -811,13 +980,12 @@ export default function InvoiceEditPage() {
       doc.setLineWidth(1); // Thin internal border
       doc.line(totalColStartX, currentY, totalColStartX, currentY + totalRowHeight);
 
-      // "Total" label in Hours column (left-aligned)
+      // "Total" label and value: center horizontal + vertical
       doc.setTextColor(0, 0, 0); // Black text
-      doc.text("Total", hoursColStartX + padding, currentY + 16);
-
-      // Total value in Total column (right-aligned)
+      const totalVertOffset = Math.max(0, (totalRowHeight - 12) / 2);
+      doc.text("Total", hoursColStartX + colWidths[4] / 2, currentY + totalVertOffset + 12, { align: "center" });
       const totalText = calculatedTotalCost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      doc.text(totalText, totalColStartX + colWidths[5] - padding, currentY + 16, { align: "right" });
+      doc.text(totalText, totalColStartX + colWidths[5] / 2, currentY + totalVertOffset + 12, { align: "center" });
 
       // Save PDF
       const fileName = invoiceHeader?.InvoiceNumber 

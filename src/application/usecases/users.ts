@@ -18,6 +18,7 @@ export type CreateUserInput = {
   costPerTimeUnit: number;
   email: string;
   isSuperAdmin: boolean;
+  password: string;
 };
 
 export type UpdateUserInput = {
@@ -29,6 +30,8 @@ export type UpdateUserInput = {
   isSuperAdmin: boolean;
   isActive: boolean;
   userLevelId?: number | null;
+  /** If provided, user's password is updated. Leave undefined to keep current. */
+  password?: string;
 };
 
 export type UserLevelOption = {
@@ -84,6 +87,7 @@ export async function createUser(input: CreateUserInput): Promise<UserRow> {
     .input("costPerTimeUnit", input.costPerTimeUnit)
     .input("email", input.email)
     .input("isSuperAdmin", input.isSuperAdmin ? 1 : 0)
+    .input("password", input.password)
     .query(`
       INSERT INTO dbo.Users (
         Users_DisplayName,
@@ -91,7 +95,8 @@ export async function createUser(input: CreateUserInput): Promise<UserRow> {
         Users_CostPerTimeUnit,
         Users_Email,
         Users_IsSuperAdmin,
-        Users_UserLevels_ID
+        Users_UserLevels_ID,
+        Password
       )
       OUTPUT
         INSERTED.ID,
@@ -108,7 +113,8 @@ export async function createUser(input: CreateUserInput): Promise<UserRow> {
         @costPerTimeUnit,
         @email,
         @isSuperAdmin,
-        1
+        1,
+        @password
       )
     `);
 
@@ -137,8 +143,9 @@ export async function deleteUserById(id: number): Promise<void> {
 
 export async function updateUser(input: UpdateUserInput): Promise<UserRow> {
   const conn = await getConnection();
-
-  const result = await conn
+  const updatePassword =
+    input.password != null && String(input.password).trim() !== "";
+  const request = conn
     .request()
     .input("id", input.id)
     .input("displayName", input.displayName)
@@ -147,8 +154,14 @@ export async function updateUser(input: UpdateUserInput): Promise<UserRow> {
     .input("email", input.email)
     .input("isSuperAdmin", input.isSuperAdmin ? 1 : 0)
     .input("isActive", input.isActive ? 1 : 0)
-    .input("userLevelId", input.userLevelId ?? null)
-    .query(`
+    .input("userLevelId", input.userLevelId ?? null);
+
+  if (updatePassword) {
+    request.input("password", input.password);
+  }
+
+  const setPasswordClause = updatePassword ? ",\n        Password = @password" : "";
+  const result = await request.query(`
       UPDATE dbo.Users
       SET
         Users_DisplayName = @displayName,
@@ -157,7 +170,7 @@ export async function updateUser(input: UpdateUserInput): Promise<UserRow> {
         Users_Email = @email,
         Users_IsSuperAdmin = @isSuperAdmin,
         Users_Useractive = @isActive,
-        Users_UserLevels_ID = @userLevelId
+        Users_UserLevels_ID = @userLevelId${setPasswordClause}
       OUTPUT
         INSERTED.ID,
         INSERTED.Users_DisplayName,

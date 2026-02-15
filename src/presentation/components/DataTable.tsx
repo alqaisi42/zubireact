@@ -16,6 +16,8 @@ export type DataTableColumn<T extends Record<string, unknown>> = {
   exportable?: boolean;
   /** Whether column is visible by default (defaults to true) */
   visible?: boolean;
+  /** Whether this column header shows sort arrows and triggers onSortChange */
+  sortable?: boolean;
 };
 
 export type DataTableRenderCell<T extends Record<string, unknown>> = (args: {
@@ -24,24 +26,39 @@ export type DataTableRenderCell<T extends Record<string, unknown>> = (args: {
   rowIndex: number;
 }) => ReactNode;
 
+export type DataTableRenderHeader<T extends Record<string, unknown>> = (args: {
+  column: DataTableColumn<T>;
+}) => ReactNode;
+
 export type DataTableProps<T extends Record<string, unknown>> = {
   columns: DataTableColumn<T>[];
   rows: T[];
   renderCell?: DataTableRenderCell<T>;
+  renderHeader?: DataTableRenderHeader<T>;
   onRowClick?: (row: T) => void;
   pageSize?: number;
   visibleColumns?: Set<string>;
   onVisibleColumnsChange?: (visibleColumns: Set<string>) => void;
+  /** Key of the column currently used for sort (e.g. "timeSheetDate") */
+  sortColumnKey?: string | null;
+  /** Current sort direction */
+  sortDirection?: "asc" | "desc";
+  /** Called when user clicks sort on a sortable column */
+  onSortChange?: (columnKey: string, direction: "asc" | "desc") => void;
 };
 
 export function DataTable<T extends Record<string, unknown>>({
   columns,
   rows,
   renderCell,
+  renderHeader,
   onRowClick,
   pageSize = 50,
   visibleColumns,
   onVisibleColumnsChange,
+  sortColumnKey = null,
+  sortDirection = "asc",
+  onSortChange,
 }: DataTableProps<T>) {
   const [search, setSearch] = useState("");
   const [isFilterOpen, setIsFilterOpen] = useState(false);
@@ -288,14 +305,53 @@ export function DataTable<T extends Record<string, unknown>>({
           <table className="min-w-full border-collapse text-xs">
           <thead className="bg-zinc-50">
             <tr>
-              {visibleColumnsList.map((column) => (
-                <th
-                  key={column.key}
-                  className="border-b border-zinc-200 px-2 py-2 text-left font-medium text-zinc-500 whitespace-nowrap"
-                >
-                  {column.label}
-                </th>
-              ))}
+              {visibleColumnsList.map((column) => {
+                const isSortable = column.sortable && onSortChange;
+                const isActiveSort = sortColumnKey === column.key;
+                const handleSort = () => {
+                  if (!isSortable) return;
+                  const nextDir =
+                    isActiveSort && sortDirection === "desc" ? "asc" : "desc";
+                  onSortChange(column.key, nextDir);
+                };
+                return (
+                  <th
+                    key={column.key}
+                    className={`border-b border-zinc-200 px-2 py-2 text-left font-medium text-zinc-500 whitespace-nowrap ${
+                      isSortable ? "cursor-pointer select-none hover:bg-zinc-100" : ""
+                    }`}
+                    onClick={isSortable ? handleSort : undefined}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {renderHeader?.({ column }) ?? column.label}
+                      {isSortable && (
+                        <span className="inline-flex flex-col text-zinc-400" aria-hidden>
+                          <span
+                            className={`-mb-0.5 leading-none ${
+                              isActiveSort && sortDirection === "asc"
+                                ? "text-zinc-900"
+                                : ""
+                            }`}
+                            title={sortDirection === "asc" ? "Oldest first (click for newest)" : "Newest first (click for oldest)"}
+                          >
+                            ▲
+                          </span>
+                          <span
+                            className={`-mt-0.5 leading-none ${
+                              isActiveSort && sortDirection === "desc"
+                                ? "text-zinc-900"
+                                : ""
+                            }`}
+                            title={sortDirection === "desc" ? "Newest first (click for oldest)" : "Oldest first (click for newest)"}
+                          >
+                            ▼
+                          </span>
+                        </span>
+                      )}
+                    </span>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>

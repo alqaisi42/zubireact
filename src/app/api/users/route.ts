@@ -37,10 +37,11 @@ export async function POST(req: Request) {
       !body.displayName ||
       !body.username ||
       body.costPerTimeUnit === undefined ||
-      !body.email
+      !body.email ||
+      !body.password
     ) {
       return NextResponse.json(
-        { error: "Missing required fields" },
+        { error: "Missing required fields (including password)" },
         { status: 400 },
       );
     }
@@ -51,6 +52,7 @@ export async function POST(req: Request) {
       costPerTimeUnit: Number(body.costPerTimeUnit),
       email: body.email,
       isSuperAdmin: Boolean(body.isSuperAdmin),
+      password: body.password,
     });
 
     return NextResponse.json({ user }, { status: 201 });

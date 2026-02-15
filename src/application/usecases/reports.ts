@@ -1,5 +1,16 @@
 import { getConnection } from "@/infrastructure/db/sqlServer";
 
+/** Format a date for SQL Server (YYYY-MM-DD HH:mm:ss). Use "start" for 00:00:00, "end" for 23:59:59.997 */
+function formatDateForSql(d: Date, kind: "start" | "end"): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  if (kind === "start") {
+    return `${y}-${m}-${day} 00:00:00`;
+  }
+  return `${y}-${m}-${day} 23:59:59.997`;
+}
+
 export type TimesheetReportRow = {
   id: number;
   activityId: number | null;
@@ -87,8 +98,25 @@ export async function getTimesheetReport(
   const groupsList = filters.groupsList?.join(",") || "";
   const mattersList = filters.mattersList?.join(",") || "";
   const activitiesList = filters.activitiesList?.join(",") || "";
-  const dateFrom = filters.fullPeriod ? "" : filters.dateFrom || "";
-  const dateTo = filters.fullPeriod ? "" : filters.dateTo || "";
+  // Normalize dates to SQL Server–friendly format (YYYY-MM-DD HH:mm:ss) and use full day range
+  let dateFrom = "";
+  let dateTo = "";
+  if (!filters.fullPeriod) {
+    const rawFrom = (filters.dateFrom || "").trim();
+    const rawTo = (filters.dateTo || "").trim();
+    if (rawFrom) {
+      const dFrom = new Date(rawFrom);
+      if (!Number.isNaN(dFrom.getTime())) {
+        dateFrom = formatDateForSql(dFrom, "start");
+      }
+    }
+    if (rawTo) {
+      const dTo = new Date(rawTo);
+      if (!Number.isNaN(dTo.getTime())) {
+        dateTo = formatDateForSql(dTo, "end");
+      }
+    }
+  }
 
   // Build WHERE clause
   const whereConditions: string[] = ["TimeSheet.TimeSheet_Active = 1", "Clients.Clients_ClientActive = 1"];
@@ -109,10 +137,10 @@ export async function getTimesheetReport(
     whereConditions.push(`TimeSheet.TimeSheet_Users_ID IN (SELECT value FROM dbo.fn_Split('${usersList}', ','))`);
   }
   if (dateFrom) {
-    whereConditions.push(`TimeSheet.TimeSheet_Date >= TRY_CAST('${dateFrom}' AS DATETIME)`);
+    whereConditions.push(`TimeSheet.TimeSheet_Date >= CAST('${dateFrom}' AS DATETIME)`);
   }
   if (dateTo) {
-    whereConditions.push(`TimeSheet.TimeSheet_Date <= TRY_CAST('${dateTo}' AS DATETIME)`);
+    whereConditions.push(`TimeSheet.TimeSheet_Date <= CAST('${dateTo}' AS DATETIME)`);
   }
   if (filters.timeSheetStatus !== null && filters.timeSheetStatus !== undefined) {
     whereConditions.push(`TimeSheet_TimeSheetStatuses_ID = ${filters.timeSheetStatus}`);
@@ -181,7 +209,7 @@ export async function getTimesheetReport(
       Users_UserLevels_ID AS UserLevelID,
       ISNULL(Users_Email, '') AS Email,
       Clients.Clients_PaymentsType_ID AS PaymetType,
-      CAST(ISNULL(Users_CostPerTimeUnit, 0) AS NUMERIC(18, 2)) AS Rating,
+      ISNULL(TimeSheet_Cost, 0) AS Rating,
       ISNULL(TimeSheet_Cost, 0) AS DailyRating,
       ISNULL(Users_CostPerTimeUnit, 0) AS HourlyRating,
       CAST(CONVERT(DATE, TimeSheet.TimeSheet_Date, 103) AS DATETIME) AS InvoiceDate
@@ -259,14 +287,26 @@ export async function getReportSummary(
   const conn = await getConnection();
   const request = conn.request();
 
-  // Build filter parameters (same as getTimesheetReport)
+  // Build filter parameters (same as getTimesheetReport), including normalized dates
   const clientsList = filters.clientsList?.join(",") || "";
   const usersList = filters.usersList?.join(",") || "";
   const groupsList = filters.groupsList?.join(",") || "";
   const mattersList = filters.mattersList?.join(",") || "";
   const activitiesList = filters.activitiesList?.join(",") || "";
-  const dateFrom = filters.fullPeriod ? "" : filters.dateFrom || "";
-  const dateTo = filters.fullPeriod ? "" : filters.dateTo || "";
+  let dateFrom = "";
+  let dateTo = "";
+  if (!filters.fullPeriod) {
+    const rawFrom = (filters.dateFrom || "").trim();
+    const rawTo = (filters.dateTo || "").trim();
+    if (rawFrom) {
+      const dFrom = new Date(rawFrom);
+      if (!Number.isNaN(dFrom.getTime())) dateFrom = formatDateForSql(dFrom, "start");
+    }
+    if (rawTo) {
+      const dTo = new Date(rawTo);
+      if (!Number.isNaN(dTo.getTime())) dateTo = formatDateForSql(dTo, "end");
+    }
+  }
 
   // Build WHERE clause (same as getTimesheetReport)
   const whereConditions: string[] = ["TimeSheet.TimeSheet_Active = 1", "Clients.Clients_ClientActive = 1"];
@@ -287,10 +327,10 @@ export async function getReportSummary(
     whereConditions.push(`TimeSheet.TimeSheet_Users_ID IN (SELECT value FROM dbo.fn_Split('${usersList}', ','))`);
   }
   if (dateFrom) {
-    whereConditions.push(`TimeSheet.TimeSheet_Date >= TRY_CAST('${dateFrom}' AS DATETIME)`);
+    whereConditions.push(`TimeSheet.TimeSheet_Date >= CAST('${dateFrom}' AS DATETIME)`);
   }
   if (dateTo) {
-    whereConditions.push(`TimeSheet.TimeSheet_Date <= TRY_CAST('${dateTo}' AS DATETIME)`);
+    whereConditions.push(`TimeSheet.TimeSheet_Date <= CAST('${dateTo}' AS DATETIME)`);
   }
   if (filters.timeSheetStatus !== null && filters.timeSheetStatus !== undefined) {
     whereConditions.push(`TimeSheet_TimeSheetStatuses_ID = ${filters.timeSheetStatus}`);

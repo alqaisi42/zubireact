@@ -17,13 +17,13 @@ export async function POST(req: Request) {
 
     if (!user) {
       return NextResponse.json(
-        { error: "Email not found" },
+        { error: "User not found" },
         { status: 404 },
       );
     }
 
-    // Mirror the simple AppSmith logic: password must equal "123123"
-    if (password !== "123123") {
+    const storedPassword = (user as { Password?: string | null }).Password;
+    if (storedPassword == null || storedPassword !== password) {
       return NextResponse.json(
         { error: "Invalid password" },
         { status: 401 },

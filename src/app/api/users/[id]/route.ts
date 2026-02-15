@@ -43,6 +43,7 @@ export async function PUT(req: Request, context: RouteContext) {
       email,
       isSuperAdmin,
       isActive,
+      password,
     } = body ?? {};
 
     if (
@@ -65,6 +66,9 @@ export async function PUT(req: Request, context: RouteContext) {
       email,
       isSuperAdmin: Boolean(isSuperAdmin),
       isActive: Boolean(isActive),
+      ...(password != null && String(password).trim() !== ""
+        ? { password: String(password).trim() }
+        : {}),
     });
 
     return NextResponse.json({ user });

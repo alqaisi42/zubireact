@@ -38,7 +38,7 @@ type TableRow = {
 };
 
 const columns = [
-  { key: "timeSheetDate", label: "TimeSheetDate", type: "text" as const },
+  { key: "timeSheetDate", label: "TimeSheetDate", type: "text" as const, sortable: true },
   { key: "clientName", label: "ClientName", type: "text" as const },
   { key: "matterName", label: "MatterName", type: "text" as const },
   { key: "attorney", label: "Attorney", type: "text" as const },
@@ -158,6 +158,7 @@ export default function ReportsPage() {
   const [billingStatusChanges, setBillingStatusChanges] = useState<Record<number, string>>({});
   const [originalBillingStatuses, setOriginalBillingStatuses] = useState<Record<number, string>>({});
   const [invoicePrinted, setInvoicePrinted] = useState(false);
+  const [sortDateDirection, setSortDateDirection] = useState<"asc" | "desc">("desc");
 
   async function loadOptions() {
     try {
@@ -274,7 +275,12 @@ export default function ReportsPage() {
   }, [selectedClients]);
 
   const rows: TableRow[] = useMemo(() => {
-    return reportRows.map((row) => {
+    const sorted = [...reportRows].sort((a, b) => {
+      const tA = a.timeSheetDate ? new Date(a.timeSheetDate).getTime() : 0;
+      const tB = b.timeSheetDate ? new Date(b.timeSheetDate).getTime() : 0;
+      return sortDateDirection === "asc" ? tA - tB : tB - tA;
+    });
+    return sorted.map((row) => {
       const total = (row.rating || 0) * (row.timeDuration || 0);
       return {
         id: row.id,
@@ -293,7 +299,7 @@ export default function ReportsPage() {
         total: total,
       };
     });
-  }, [reportRows, billingStatusChanges]);
+  }, [reportRows, billingStatusChanges, sortDateDirection]);
 
   // Filtered rows for "View Invoices" tab - exclude rows where billing status is "Billed"
   const filteredRowsForInvoices: TableRow[] = useMemo(() => {
@@ -1119,11 +1125,21 @@ export default function ReportsPage() {
         x += colWidths[i];
       });
       
-      // Draw header text
+      // Draw header text: Date, Rate in $, Hours, Total = center horizontal + vertical; others as is
+      const lineHeight = 12;
+      const centerCols = new Set([0, 3, 4, 5]);
       x = startX;
       headers.forEach((h, i) => {
         const headerLines = doc.splitTextToSize(h, colWidths[i] - padding * 2);
-        doc.text(headerLines, x + padding, currentY + 14);
+        const lines = Array.isArray(headerLines) ? headerLines : [headerLines];
+        const blockHeight = lines.length * lineHeight;
+        const vertOffset = Math.max(0, (headerRowHeight - blockHeight) / 2);
+        const cellCenterX = x + colWidths[i] / 2;
+        lines.forEach((line: string, lineIdx: number) => {
+          const y = currentY + vertOffset + lineHeight + lineIdx * lineHeight;
+          if (centerCols.has(i)) doc.text(line, cellCenterX, y, { align: "center" });
+          else doc.text(line, x + padding, y);
+        });
         x += colWidths[i];
       });
 
@@ -1148,7 +1164,7 @@ export default function ReportsPage() {
           : "";
         const desc = row.comments || "";
         const lawyer = row.displayName || "";
-        const rate = (row.hourlyRating || row.rating || row.costPerTimeUnit || 0);
+        const rate = Number(row.rating ?? 0);
         const hours = (row.timeDuration || 0);
         // Calculate total as rate * hours
         const cost = (rate * hours).toFixed(2);
@@ -1157,7 +1173,7 @@ export default function ReportsPage() {
         calculatedTotalCost += rate * hours;
         calculatedTotalDuration += hours;
 
-        const rowData = [date, desc, lawyer, rate.toFixed(2), hours.toFixed(1), cost];
+        const rowData = [date, desc, lawyer, rate.toFixed(2), hours.toFixed(2), cost];
 
         // Calculate height for wrapped text
         const lineHeights = rowData.map((cell, i) => {
@@ -1177,9 +1193,13 @@ export default function ReportsPage() {
             colWidths[i] - padding * 2
           );
           doc.rect(x, currentY, colWidths[i], rowHeight);
-          // Print each line separately to ensure proper multi-line wrapping
+          const blockHeight = lines.length * 12;
+          const vertOffset = Math.max(0, (rowHeight - blockHeight) / 2);
+          const cellCenterX = x + colWidths[i] / 2;
           lines.forEach((line: string, lineIndex: number) => {
-            doc.text(line, x + padding, currentY + 12 + (lineIndex * 12));
+            const y = currentY + vertOffset + 12 + (lineIndex * 12);
+            if (centerCols.has(i)) doc.text(line, cellCenterX, y, { align: "center" });
+            else doc.text(line, x + padding, y);
           });
           x += colWidths[i];
         });
@@ -1228,13 +1248,12 @@ export default function ReportsPage() {
       doc.setLineWidth(1); // Thin internal border
       doc.line(totalColStartX, currentY, totalColStartX, currentY + totalRowHeight);
 
-      // "Total" label in Hours column (left-aligned)
+      // "Total" label and value: center horizontal + vertical
       doc.setTextColor(0, 0, 0); // Black text
-      doc.text("Total", hoursColStartX + padding, currentY + 16);
-
-      // Total value in Total column (right-aligned)
+      const totalVertOffset = Math.max(0, (totalRowHeight - 12) / 2);
+      doc.text("Total", hoursColStartX + colWidths[4] / 2, currentY + totalVertOffset + 12, { align: "center" });
       const totalText = calculatedTotalCost.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      doc.text(totalText, totalColStartX + colWidths[5] - padding, currentY + 16, { align: "right" });
+      doc.text(totalText, totalColStartX + colWidths[5] / 2, currentY + totalVertOffset + 12, { align: "center" });
 
       // Save PDF
       doc.save("Breakdown_of_Professional_Charges.pdf");
@@ -1298,9 +1317,9 @@ export default function ReportsPage() {
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-700">Date From</label>
             <input
-              type="datetime-local"
+              type="date"
               className="w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
-              value={dateFrom}
+              value={dateFrom.includes("T") ? dateFrom.slice(0, 10) : dateFrom}
               onChange={(e) => setDateFrom(e.target.value)}
               disabled={fullPeriod}
             />
@@ -1311,9 +1330,9 @@ export default function ReportsPage() {
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-700">Date To</label>
             <input
-              type="datetime-local"
+              type="date"
               className="w-full rounded border border-zinc-300 px-3 py-2 text-sm focus:border-red-800 focus:outline-none focus:ring-1 focus:ring-red-800"
-              value={dateTo}
+              value={dateTo.includes("T") ? dateTo.slice(0, 10) : dateTo}
               onChange={(e) => setDateTo(e.target.value)}
               disabled={fullPeriod}
             />
@@ -1365,6 +1384,15 @@ export default function ReportsPage() {
         </div>
 
         <div className="flex justify-end gap-2">
+          <button
+            type="button"
+            onClick={loadReport}
+            disabled={loading || !hasFilter}
+            className="rounded bg-red-900 px-4 py-2 text-sm font-medium text-white hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed"
+            title={!hasFilter ? "Please select at least one filter" : ""}
+          >
+            Get Data
+          </button>
           <button
             type="button"
             onClick={handleClearFilters}
@@ -1446,6 +1474,9 @@ export default function ReportsPage() {
             columns={columns as any}
             rows={rows}
             pageSize={50}
+            sortColumnKey="timeSheetDate"
+            sortDirection={sortDateDirection}
+            onSortChange={(_key, direction) => setSortDateDirection(direction)}
             renderCell={({ row, column }) => {
               if (column.key === "actions") {
                 return (
